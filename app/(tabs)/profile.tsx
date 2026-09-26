@@ -26,7 +26,6 @@ import {
   Medal,
   Shield,
   FileText,
-  ChevronRight,
   Users,
   Sparkles,
 } from 'lucide-react-native';
@@ -38,6 +37,7 @@ import { ScoreRing } from '@/components/ScoreRing';
 import { Card, SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
 import { SessionHistoryRow } from '@/components/SessionHistoryRow';
 import { SocialPanel } from '@/components/SocialPanel';
+import { ProStatusCard, InsightsEntry } from '@/components/ProStatusCard';
 import { getStageLabel, formatHours, formatStudyTime, summarizeMastery } from '@/lib/scoring';
 
 const ACHIEVEMENT_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
@@ -134,22 +134,7 @@ export default function ProfileScreen() {
         </TouchableOpacity>
       </View>
 
-      {!profile.isPro && (
-        <TouchableOpacity
-          style={styles.proBanner}
-          onPress={() => router.push('/pro')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.proBannerLeft}>
-            <Crown size={20} color={Colors.warning[600]} strokeWidth={2} />
-            <View>
-              <Text style={styles.proBannerTitle}>Upgrade to SCHOLAR PRO</Text>
-              <Text style={styles.proBannerSubtitle}>Advanced analytics, AI study plans, and more</Text>
-            </View>
-          </View>
-          <ChevronRight size={20} color={Colors.warning[600]} strokeWidth={2} />
-        </TouchableOpacity>
-      )}
+      <ProStatusCard />
 
       <View style={styles.tabContainer}>
         {([
@@ -199,6 +184,8 @@ export default function ProfileScreen() {
               </View>
             </View>
           </Card>
+
+          <InsightsEntry />
 
           <View style={styles.statsGrid}>
             <View style={styles.statBox}>
@@ -652,33 +639,6 @@ const styles = StyleSheet.create({
   },
   stageRow: {
     marginTop: 6,
-  },
-  proBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Colors.warning[50],
-    borderRadius: Radius.lg,
-    padding: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.warning[200],
-    marginBottom: Spacing.md,
-  },
-  proBannerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  proBannerTitle: {
-    fontFamily: Typography.fontFamilyBold,
-    fontSize: 14,
-    color: Colors.warning[800],
-  },
-  proBannerSubtitle: {
-    fontFamily: Typography.fontFamilyRegular,
-    fontSize: 12,
-    color: Colors.warning[600],
-    marginTop: 2,
   },
   tabContainer: {
     flexDirection: 'row',

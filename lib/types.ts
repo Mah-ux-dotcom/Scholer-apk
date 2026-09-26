@@ -125,7 +125,6 @@ export interface StudentProfile {
   lastStudyDate: string | null;
   totalSessions: number;
   totalStudySeconds: number;
-  isPro: boolean;
   /** Share this code so friends can send a request. */
   friendCode: string;
   /** Student's choice to appear on public leaderboards. */

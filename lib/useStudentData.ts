@@ -85,7 +85,6 @@ interface ProfileRow {
   next_goal_score: number;
   target_opportunity: string;
   target_required_score: number;
-  is_pro: boolean;
   friend_code: string;
   show_on_leaderboards: boolean;
 }
@@ -129,7 +128,6 @@ async function getProfile(): Promise<StudentProfile> {
     lastStudyDate,
     totalSessions: stats?.total_sessions ?? 0,
     totalStudySeconds: Number(stats?.total_study_seconds ?? 0),
-    isPro: profile.is_pro,
     friendCode: profile.friend_code,
     showOnLeaderboards: profile.show_on_leaderboards,
     performanceScore: Number(stats?.performance_score ?? 0),

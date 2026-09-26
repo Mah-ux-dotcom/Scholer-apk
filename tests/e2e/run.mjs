@@ -132,6 +132,19 @@ async function visible(t, timeout = 15000) {
   }
   throw new Error('not visible: ' + t);
 }
+async function clickLabel(label) {
+  const loc = page.getByLabel(label, { exact: true });
+  const end = Date.now() + 15000;
+  while (Date.now() < end) {
+    const n = await loc.count();
+    for (let i = 0; i < n; i++) {
+      const el = loc.nth(i);
+      if ((await el.isVisible().catch(() => false)) && (await onTop(el))) return el.click();
+    }
+    await page.waitForTimeout(150);
+  }
+  throw new Error('no visible element labelled ' + label);
+}
 const tab = (name) => page.getByRole('tab', { name }).click();
 async function studyHome() {
   await tab('Study');
@@ -249,6 +262,9 @@ try {
   console.log('Time zone:', timezoneId);
   assert.ok(!bundleText.includes('OIL RIG') && !bundleText.includes('correctIndex'), 'answer keys/explanations must not be in the app bundle');
   pass('App bundle contains no question-bank answer keys or explanations');
+  assert.ok(!bundleText.includes('RNPurchases') && !bundleText.includes('purchases-js'), 'web bundle must not load the RevenueCat SDK');
+  assert.ok(!/\$7\.99|\$59\.99|\$199\.99/.test(bundleText), 'no hardcoded Pro prices in the bundle');
+  pass('Web bundle does not load the RevenueCat SDK and contains no hardcoded Pro prices');
 
   // ---------- Signed out ----------
   await page.goto(BASE + '/');
@@ -471,6 +487,42 @@ try {
   await page.getByText('ada@example.com', { exact: true }).first().waitFor();
   await page.getByText('Physics — Electromagnetism', { exact: true }).first().waitFor({ timeout: 10000 });
   pass('Profile shows the signed-in account and its session history');
+
+  // ---------- Phase 4: SCHOLAR Pro on the web (honest, no fake purchase) ----------
+  const statsBeforePro = await q(`SELECT scholar_score, total_sessions FROM student_stats WHERE user_id = $1`, [userA.id]);
+  await click('Overview');
+  await page.getByTestId('pro-status-card').first().waitFor();
+  assert.equal(await page.getByTestId('pro-status').first().innerText(), 'Not available here');
+  assert.ok((await page.getByTestId('pro-status-card').first().innerText()).includes('not available on the web'));
+  pass('Profile shows SCHOLAR Pro status from the subscription layer: web → "Not available here" (never Active, never a stored flag)');
+
+  await page.getByTestId('insights-entry').first().click();
+  await page.getByTestId('insights-locked').waitFor();
+  assert.equal(await page.getByTestId('insights-pro').count(), 0);
+  await visible('Study Insights is part of SCHOLAR Pro');
+  pass('Locked Pro feature: Study Insights shows a locked state with a path to the paywall (no data shown)');
+
+  await click('SEE SCHOLAR PRO');
+  await visible('Premium tools for students who want to study more effectively.');
+  await page.getByTestId('paywall-unavailable').waitFor();
+  const paywall = await page.locator('body').innerText();
+  assert.ok(paywall.includes('Purchases are not available on the web'));
+  assert.ok(paywall.includes('No purchase was made and nothing has changed on your account.'));
+  for (const f of ['Study Insights', 'Best Time to Study', 'Subject Trends', 'Weak-Topic Study Plan']) assert.ok(paywall.includes(f), f);
+  for (const fake of ['AI Study Planning', 'Ad-Free', 'Lifetime', 'Advanced Competition', '$7.99', 'COMING SOON']) assert.ok(!paywall.includes(fake), fake);
+  assert.equal(await page.getByLabel('Subscribe to SCHOLAR Pro').count(), 0);
+  assert.equal(await page.getByLabel('Restore purchases').count(), 0);
+  assert.ok(!/SCHOLAR Pro is active|Thank you|Purchases restored/i.test(paywall));
+  await clickLabel('Close');
+  await page.getByTestId('insights-locked').waitFor();
+  await clickLabel('Back');
+  await visible('Signed in as');
+  assert.equal(await page.getByTestId('pro-status').first().innerText(), 'Not available here');
+  const statsAfterPro = await q(`SELECT scholar_score, total_sessions FROM student_stats WHERE user_id = $1`, [userA.id]);
+  assert.deepEqual(statsAfterPro, statsBeforePro);
+  const [proFlag] = await q(`SELECT is_pro FROM student_profiles WHERE user_id = $1`, [userA.id]);
+  assert.equal(proFlag.is_pro, false);
+  pass('Paywall on web: real features only, honest "not available" state, no purchase/restore buttons, no fake success; dismissable; scores untouched');
   await page.reload();
   await visible('Signed in as');
   await page.getByText('ada@example.com', { exact: true }).first().waitFor();
