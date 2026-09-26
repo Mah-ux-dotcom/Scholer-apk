@@ -5,6 +5,10 @@
  *  - /rest/v1: the PostgREST query shapes this app uses; each request runs as
  *    the caller's role (anon / authenticated + JWT claims), so RLS, column
  *    privileges and function grants are enforced exactly as in the database.
+ *  - /storage/v1: signed URLs for objects. Signing runs a SELECT on
+ *    storage.objects as the caller, so Storage RLS policies decide (as in
+ *    Supabase Storage); signed URLs expire; public/unsigned reads of private
+ *    buckets are refused.
  *
  * Not a general-purpose implementation: tokens are unsigned test JWTs.
  */
@@ -20,6 +24,7 @@ const hash = (s) => crypto.createHash('sha256').update(s).digest('hex');
 
 export function createFakeSupabase(db) {
   const refreshTokens = new Map(); // token -> userId
+  const signedTokens = new Map(); // token -> { bucket, name, exp }
   const log = [];
 
   function jwtFor(user) {
@@ -161,6 +166,49 @@ export function createFakeSupabase(db) {
           return route.fulfill({ status: 204, headers: cors });
         }
         return json(404, { msg: `unsupported auth endpoint ${endpoint}` });
+      }
+
+      // ---------- STORAGE ----------
+      if (url.pathname.startsWith('/storage/v1/')) {
+        const rest = url.pathname.slice('/storage/v1/'.length);
+        const notFound = () => json(400, { statusCode: '404', error: 'not_found', message: 'Object not found' });
+        let m = rest.match(/^object\/sign\/([^/]+)\/(.+)$/);
+        if (m && req.method() === 'POST') {
+          const [, bucket, name] = m.map(decodeURIComponent);
+          const body = req.postDataJSON() ?? {};
+          const expiresIn = Math.max(1, Math.min(Number(body.expiresIn) || 60, 3600));
+          const rows = (await asCaller(claims, (tx) =>
+            tx.query(`SELECT name FROM storage.objects WHERE bucket_id = $1 AND name = $2`, [bucket, name]))).rows;
+          if (!rows.length) return notFound();
+          const token = crypto.randomBytes(18).toString('base64url');
+          signedTokens.set(token, { bucket, name, exp: Date.now() + expiresIn * 1000 });
+          return json(200, { signedURL: `/object/sign/${bucket}/${name}?token=${token}` });
+        }
+        if (m && req.method() === 'GET') {
+          const [, bucket, name] = m.map(decodeURIComponent);
+          const t = signedTokens.get(url.searchParams.get('token') || '');
+          if (!t || t.bucket !== bucket || t.name !== name || t.exp < Date.now()) {
+            return json(400, { statusCode: '400', error: 'InvalidJWT', message: 'Invalid signature' });
+          }
+          const { rows } = await db.query(`SELECT metadata FROM storage.objects WHERE bucket_id = $1 AND name = $2`, [bucket, name]);
+          if (!rows.length) return notFound();
+          return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/plain' }, body: rows[0].metadata?.test_content ?? `SCHOLAR TEST FILE ${name}` });
+        }
+        m = rest.match(/^object\/public\/([^/]+)\/(.+)$/);
+        if (m) {
+          const { rows } = await db.query(`SELECT public FROM storage.buckets WHERE id = $1`, [decodeURIComponent(m[1])]);
+          if (!rows.length || !rows[0].public) return json(400, { statusCode: '404', error: 'not_found', message: 'Bucket not found' });
+          return notFound();
+        }
+        m = rest.match(/^object\/(?:authenticated\/)?([^/]+)\/(.+)$/);
+        if (m && req.method() === 'GET') {
+          const [, bucket, name] = m.map(decodeURIComponent);
+          const rows = (await asCaller(claims, (tx) =>
+            tx.query(`SELECT metadata FROM storage.objects WHERE bucket_id = $1 AND name = $2`, [bucket, name]))).rows;
+          if (!rows.length) return notFound();
+          return route.fulfill({ status: 200, headers: { ...cors, 'content-type': 'text/plain' }, body: rows[0].metadata?.test_content ?? `SCHOLAR TEST FILE ${name}` });
+        }
+        return json(400, { message: `unsupported storage endpoint ${rest}` });
       }
 
       // ---------- REST ----------

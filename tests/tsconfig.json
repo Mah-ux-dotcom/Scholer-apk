@@ -8,5 +8,5 @@
     "rootDir": "..",
     "outDir": "../.test-build"
   },
-  "files": ["../lib/scoring.ts", "../lib/studyTimer.ts", "../lib/topics.ts", "../lib/types.ts", "../lib/insights.ts", "../lib/subscription/model.ts", "../lib/subscription/service.ts"]
+  "files": ["../lib/scoring.ts", "../lib/studyTimer.ts", "../lib/topics.ts", "../lib/types.ts", "../lib/insights.ts", "../lib/subscription/model.ts", "../lib/subscription/service.ts", "../lib/marketplace.ts"]
 }

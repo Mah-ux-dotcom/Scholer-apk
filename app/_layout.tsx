@@ -61,6 +61,10 @@ function RootNavigator() {
         <Stack.Screen name="round" options={{ gestureEnabled: false }} />
         <Stack.Screen name="edit-profile" />
         <Stack.Screen name="insights" />
+        <Stack.Screen name="resource/[id]" />
+        <Stack.Screen name="cart" />
+        <Stack.Screen name="orders" />
+        <Stack.Screen name="library" />
       </Stack.Protected>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="sign-in" />

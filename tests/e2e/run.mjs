@@ -76,6 +76,35 @@ await db.query(
           ('Season Qualifier Fellowship', 'Example Foundation', 'partner', 'Fellowship', NULL, 0, current_date + 60, 'open', false, $1)`,
   [seasonRow.id],
 );
+// Phase 5 fixtures (test-only, not DEMO seed): an approved, verified provider,
+// a free and two paid published resources, and a hidden draft. Files live in
+// the private marketplace bucket.
+const [e2eProvider] = (await db.query(
+  `INSERT INTO resource_providers (display_name, kind, status, verified_at) VALUES ('E2E Test Press', 'publisher', 'approved', now()) RETURNING id`,
+)).rows;
+async function e2eResource(fields) {
+  const row = {
+    provider_id: e2eProvider.id, description: 'A study resource used only by the browser test suite.', category: 'study_guide',
+    subject_id: '11111111-0000-0000-0000-000000000001', stages: ['high_school'], format: 'pdf', delivery: 'storage_file',
+    pricing: 'free', price_minor: 0, currency: null, license_type: 'provider_owned', rights_holder: 'E2E Test Press',
+    distribution_permission_confirmed: true, rights_reviewed_at: new Date().toISOString(), status: 'published', ...fields,
+  };
+  const content = row.content;
+  delete row.content;
+  const keys = Object.keys(row);
+  const { rows } = await db.query(
+    `INSERT INTO marketplace_resources (${keys.join(',')}) VALUES (${keys.map((_, i) => `$${i + 1}`).join(',')}) RETURNING id`,
+    keys.map((k) => row[k]),
+  );
+  await db.query(`INSERT INTO storage.objects (bucket_id, name, metadata) VALUES ('marketplace-resources', $1, $2)`, [row.storage_path, JSON.stringify({ test_content: content })]);
+  return rows[0].id;
+}
+const M = {
+  free: await e2eResource({ title: 'E2E Free Algebra Guide', stages: ['junior', 'high_school'], storage_path: 'e2e/free-algebra.pdf', content: 'FREE ALGEBRA CONTENT' }),
+  calc: await e2eResource({ title: 'E2E Calculus Past Papers', category: 'past_paper', pricing: 'paid', price_minor: 150000, currency: 'NGN', storage_path: 'e2e/calculus.pdf', content: 'PAID CALCULUS CONTENT' }),
+  physics: await e2eResource({ title: 'E2E Physics Course', category: 'course', subject_id: '11111111-0000-0000-0000-000000000002', stages: ['university'], pricing: 'paid', price_minor: 50000, currency: 'NGN', storage_path: 'e2e/physics.pdf', content: 'PHYSICS' }),
+  draft: await e2eResource({ title: 'E2E Hidden Draft', status: 'draft', storage_path: 'e2e/draft.pdf', content: 'DRAFT' }),
+};
 const fake = createFakeSupabase(db);
 const browser = await chromium.launch({ args: ['--no-proxy-server'] });
 const context = await browser.newContext({ timezoneId, viewport: { width: 400, height: 860 } });
@@ -89,7 +118,8 @@ const rpcBodies = [];
 page.on('response', async (r) => {
   if (r.url().includes('/rest/v1/rpc/start_assessment')) rpcBodies.push(await r.text().catch(() => ''));
 });
-await page.route(`${SUPABASE_URL}/**`, fake.handle);
+// Context-wide so pages opened by the app (resource links) use the emulator too.
+await context.route(`${SUPABASE_URL}/**`, fake.handle);
 await page.clock.install();
 
 const results = [];
@@ -139,11 +169,32 @@ async function clickLabel(label) {
     const n = await loc.count();
     for (let i = 0; i < n; i++) {
       const el = loc.nth(i);
-      if ((await el.isVisible().catch(() => false)) && (await onTop(el))) return el.click();
+      if (!(await el.isVisible().catch(() => false))) continue;
+      await el.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+      if (await onTop(el)) return el.click();
     }
     await page.waitForTimeout(150);
   }
   throw new Error('no visible element labelled ' + label);
+}
+async function openedPage(action) {
+  const [popup] = await Promise.all([context.waitForEvent('page'), action()]);
+  await popup.waitForLoadState('domcontentloaded');
+  const body = await popup.locator('body').innerText();
+  const url = popup.url();
+  await popup.close();
+  return { body, url };
+}
+async function marketCount() {
+  return (await page.getByTestId('market-count').first().innerText()).trim();
+}
+async function waitMarketCount(expected) {
+  const end = Date.now() + 15000;
+  while (Date.now() < end) {
+    if ((await marketCount().catch(() => '')) === expected) return;
+    await page.waitForTimeout(150);
+  }
+  throw new Error(`market count never became ${expected} (is ${await marketCount().catch(() => '?')})`);
 }
 const tab = (name) => page.getByRole('tab', { name }).click();
 async function studyHome() {
@@ -531,6 +582,122 @@ try {
   const tokenA = await accessToken();
   assert.ok(tokenA, 'session stored');
 
+  // ---------- Phase 5: Marketplace (user A) ----------
+  const academicBefore = await q(`SELECT scholar_score, focus_score, mastery_score, total_sessions, streak FROM student_stats WHERE user_id = $1`, [userA.id]);
+  const boardBefore = JSON.stringify(await q(`SELECT user_id, global_rank, national_rank, scholar_score FROM public.scholar_ranked_students() ORDER BY global_rank`));
+  await tab('Resources');
+  await visible('Study Resources');
+  await waitMarketCount('3 resources');
+  let market = await page.locator('body').innerText();
+  for (const t of ['E2E Free Algebra Guide', 'E2E Calculus Past Papers', 'E2E Physics Course']) assert.ok(market.includes(t), t);
+  assert.ok(!market.includes('E2E Hidden Draft'), 'draft resources are never listed');
+  assert.ok(market.includes('Free') && /1,500\.00/.test(market), 'prices shown from the catalog');
+  pass('Marketplace opens and renders only published resources with real prices');
+
+  await page.getByLabel('Search resources').fill('calculus');
+  await waitMarketCount('1 resource');
+  assert.ok((await page.locator('body').innerText()).includes('E2E Calculus Past Papers'));
+  await page.getByLabel('Search resources').fill('');
+  await waitMarketCount('3 resources');
+  await clickLabel('Price: Free');
+  await waitMarketCount('1 resource');
+  await clickLabel('Price: All');
+  await clickLabel('Type: Courses');
+  await waitMarketCount('1 resource');
+  assert.ok((await page.locator('body').innerText()).includes('E2E Physics Course'));
+  await clickLabel('Type: All');
+  await clickLabel('Stage: Junior Secondary');
+  await waitMarketCount('1 resource');
+  await clickLabel('Stage: All');
+  await waitMarketCount('3 resources');
+  pass('Search and filters (type, price, stage) are applied server-side');
+
+  // Free resource: GET RESOURCE → access recorded → ACCESS RESOURCE opens a signed URL.
+  await clickLabel('Resource: E2E Free Algebra Guide');
+  await page.getByTestId('resource-title').filter({ hasText: 'E2E Free Algebra Guide' }).waitFor();
+  assert.equal(await page.getByTestId('resource-price').last().innerText(), 'Free');
+  await clickLabel('GET RESOURCE');
+  await visible('Added to My Library.');
+  await visible('ACCESS RESOURCE');
+  const freeOpen = await openedPage(() => clickLabel('ACCESS RESOURCE'));
+  assert.equal(freeOpen.body.trim(), 'FREE ALGEBRA CONTENT');
+  assert.match(freeOpen.url, /\/storage\/v1\/object\/sign\/marketplace-resources\/e2e\/free-algebra\.pdf\?token=/);
+  const [freeAccess] = await q(`SELECT source FROM resource_access WHERE user_id = $1 AND resource_id = $2`, [userA.id, M.free]);
+  assert.equal(freeAccess.source, 'free_claim');
+  pass('Free resource: GET RESOURCE records free access (not a purchase) and ACCESS RESOURCE opens a short-lived signed URL');
+
+  // Paid resource: PURCHASE → cart → checkout → order awaiting payment; nothing unlocked.
+  await clickLabel('Back');
+  await clickLabel('Resource: E2E Calculus Past Papers');
+  await page.getByTestId('resource-title').filter({ hasText: 'E2E Calculus Past Papers' }).waitFor();
+  assert.equal(await page.getByTestId('resource-rating').last().innerText(), 'No reviews yet');
+  await clickLabel('PURCHASE');
+  await page.getByTestId('cart-total').waitFor();
+  assert.match(await page.getByTestId('cart-total').innerText(), /1,500\.00/);
+  await clickLabel('Checkout');
+  await page.getByTestId('order-status-0').waitFor();
+  assert.equal(await page.getByTestId('order-status-0').innerText(), 'Awaiting payment');
+  const unpaidMsg = await page.getByTestId('order-message-0').innerText();
+  assert.match(unpaidMsg, /not been charged/);
+  assert.doesNotMatch(await page.locator('body').innerText(), /Purchase confirmed/);
+  const [orderRow] = await q(`SELECT id, status, total_minor, currency FROM marketplace_orders WHERE user_id = $1`, [userA.id]);
+  assert.deepEqual([orderRow.status, Number(orderRow.total_minor), orderRow.currency], ['unpaid', 150000, 'NGN']);
+  assert.equal((await q(`SELECT 1 FROM resource_access WHERE user_id = $1 AND resource_id = $2`, [userA.id, M.calc])).length, 0);
+  const tokenAm = await accessToken();
+  const selfPay = await api('PATCH', `/rest/v1/marketplace_orders?id=eq.${orderRow.id}`, { token: tokenAm, body: { status: 'paid' } });
+  assert.equal(selfPay.status, 403);
+  const selfConfirm = await api('POST', '/rest/v1/rpc/record_marketplace_payment_event', {
+    token: tokenAm, body: { p_order_id: orderRow.id, p_event: 'paid', p_provider: 'x', p_reference: 'y', p_amount_minor: 150000, p_currency: 'NGN' },
+  });
+  assert.equal(selfConfirm.status, 403);
+  const selfGrant = await api('POST', '/rest/v1/resource_access', { token: tokenAm, body: { user_id: userA.id, resource_id: M.calc, source: 'admin_grant' } });
+  assert.equal(selfGrant.status, 403);
+  const earlyOpen = await api('POST', '/rest/v1/rpc/open_marketplace_resource', { token: tokenAm, body: { p_resource_id: M.calc } });
+  assert.match(earlyOpen.text, /do not have access/);
+  const earlySign = await api('POST', '/storage/v1/object/sign/marketplace-resources/e2e/calculus.pdf', { token: tokenAm, body: { expiresIn: 60 } });
+  assert.equal(earlySign.status, 400);
+  pass('Paid resource: PURCHASE → cart → checkout creates an order "Awaiting payment"; nothing unlocks; the client cannot mark it paid, grant access or sign the file');
+
+  // Payment boundary. There is no payment provider in this build, so the test
+  // harness plays the provider's VERIFIED WEBHOOK via the service-role function
+  // (record_marketplace_payment_event) — the only path that can mark an order paid.
+  await db.query(`SELECT public.record_marketplace_payment_event($1, 'paid', 'e2e-test-psp', 'e2e-ref-1', 150000, 'NGN')`, [orderRow.id]);
+  await page.reload();
+  await page.getByTestId('order-status-0').waitFor();
+  assert.equal(await page.getByTestId('order-status-0').innerText(), 'Paid');
+  assert.equal(await page.getByTestId('order-message-0').innerText(), 'Purchase confirmed — your resource is now in My Library.');
+  await page.goto(BASE + '/');
+  await tab('Resources');
+  await visible('Study Resources');
+  await clickLabel('My Library');
+  await page.getByTestId('library-status-E2E Calculus Past Papers').waitFor();
+  assert.equal(await page.getByTestId('library-status-E2E Calculus Past Papers').innerText(), 'Purchased · Available');
+  assert.equal(await page.getByTestId('library-status-E2E Free Algebra Guide').innerText(), 'Free · Available');
+  const paidOpen = await openedPage(() => clickLabel('Open E2E Calculus Past Papers'));
+  assert.equal(paidOpen.body.trim(), 'PAID CALCULUS CONTENT');
+  var paidSignedUrl = paidOpen.url;
+  pass('[payment boundary simulated by the service role, as a verified webhook would] order → Paid; confirmation shown only then; My Library opens the purchased file');
+
+  // Review by a student who has access.
+  await click('E2E Calculus Past Papers');
+  await page.getByTestId('resource-title').filter({ hasText: 'E2E Calculus Past Papers' }).waitFor();
+  await visible('ACCESS RESOURCE');
+  await clickLabel('4 stars');
+  await page.getByLabel('Review text').fill('Clear worked solutions.');
+  await click('SAVE REVIEW');
+  await visible('Clear worked solutions.');
+  assert.equal(await page.getByTestId('resource-rating').last().innerText(), '4.0 ★ (1 review)');
+  pass('Student with access can rate and review; the rating shown is the real review data');
+
+  const academicAfter = await q(`SELECT scholar_score, focus_score, mastery_score, total_sessions, streak FROM student_stats WHERE user_id = $1`, [userA.id]);
+  assert.deepEqual(academicAfter, academicBefore);
+  const boardAfter = JSON.stringify(await q(`SELECT user_id, global_rank, national_rank, scholar_score FROM public.scholar_ranked_students() ORDER BY global_rank`));
+  assert.equal(boardAfter, boardBefore);
+  pass('Scholar Score, focus, mastery, sessions, streak and leaderboard are unchanged by marketplace activity');
+  await clickLabel('Back');
+  await clickLabel('Back');
+  await tab('Home');
+
   // ---------- Sign out, USER B ----------
   await tab('Profile');
   await click('SIGN OUT');
@@ -605,6 +772,34 @@ try {
   assert.deepEqual(Object.keys(lb[0]).sort(), ['country', 'country_code', 'display_name', 'is_me', 'rank', 'scholar_score', 'sessions']);
   assert.ok(!JSON.stringify(lb).includes(userA.id) && !JSON.stringify(lb).includes('ada@example.com'));
   pass('User B cannot read competition entries or friendships, self-qualify, finalize a season, and leaderboards expose no ids or emails');
+
+  // Phase 5: B cannot see A's orders or open A's purchase (by id, path or A's signed token).
+  const [orderOfA] = await q(`SELECT id FROM marketplace_orders WHERE user_id = $1`, [userA.id]);
+  assert.equal((await api('GET', `/rest/v1/marketplace_orders?select=id,status,total_minor&id=eq.${orderOfA.id}`, { token: tokenB })).text, '[]');
+  assert.equal((await api('GET', `/rest/v1/marketplace_orders?select=*`, { token: tokenB })).status, 403, 'payment references are not readable');
+  assert.equal((await api('GET', `/rest/v1/marketplace_order_items?select=*`, { token: tokenB })).text, '[]');
+  assert.equal((await api('POST', '/rest/v1/rpc/get_my_marketplace_orders', { token: tokenB, body: {} })).text, '[]');
+  assert.match((await api('POST', '/rest/v1/rpc/get_my_marketplace_order', { token: tokenB, body: { p_order_id: orderOfA.id } })).text, /not found/);
+  assert.match((await api('POST', '/rest/v1/rpc/open_marketplace_resource', { token: tokenB, body: { p_resource_id: M.calc } })).text, /do not have access/);
+  assert.match((await api('POST', '/rest/v1/rpc/open_marketplace_resource', { token: tokenB, body: { p_resource_id: M.draft } })).text, /not available/);
+  assert.equal((await api('POST', '/storage/v1/object/sign/marketplace-resources/e2e/calculus.pdf', { token: tokenB, body: { expiresIn: 60 } })).status, 400);
+  assert.equal((await api('GET', '/storage/v1/object/public/marketplace-resources/e2e/calculus.pdf', { token: tokenB })).status, 400);
+  assert.equal((await api('GET', '/storage/v1/object/authenticated/marketplace-resources/e2e/calculus.pdf', { token: tokenB })).status, 400);
+  const stolenToken = new URL(paidSignedUrl).searchParams.get('token');
+  const tamper = await api('GET', `/storage/v1/object/sign/marketplace-resources/e2e/physics.pdf?token=${stolenToken}`, { token: tokenB });
+  assert.equal(tamper.status, 400, 'a signed URL cannot be re-pointed at another file');
+  assert.equal((await q(`SELECT count(*)::int AS n FROM resource_access WHERE user_id = $1`, [userB.id]))[0].n, 0);
+  await tab('Resources');
+  await visible('Study Resources');
+  await clickLabel('My Library');
+  await visible("You haven't added any resources yet.");
+  await clickLabel('Back');
+  await clickLabel('Resource: E2E Calculus Past Papers');
+  await page.getByTestId('resource-title').filter({ hasText: 'E2E Calculus Past Papers' }).waitFor();
+  await visible('PURCHASE');
+  assert.equal(await page.getByLabel('Review text').count(), 0, 'no review form without access');
+  await clickLabel('Back');
+  pass("User B cannot see A's orders or open A's purchased file (by resource id, file path, public URL or A's signed token); B's library is empty and the resource shows PURCHASE");
 
   // ---------- User B: country, friend request, a separate study session ----------
   await setCountry('Nigeria');
