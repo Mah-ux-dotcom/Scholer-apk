@@ -60,6 +60,8 @@ export function parseSessionConfig(
  */
 export interface SessionDraft {
   config: SessionConfig;
+  /** Server-side study run (start_study_session); the server's clock is authoritative. */
+  runId: string;
   /** 'completed' = planned time finished; 'prove_it' = student left early. */
   exit: 'completed' | 'prove_it';
   /** Final timer state, or a suspended snapshot for PROVE IT (resumable). */

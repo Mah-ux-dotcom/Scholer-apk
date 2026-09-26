@@ -13,29 +13,26 @@ import type {
   Competition,
   CompetitionResult,
   StudentProfile,
-  SessionEndReason,
+  StudyMode,
 } from './types';
-import type { GradedAssessment } from './assessment';
+import type {
+  Assessment,
+  AssessmentKind,
+  AssessmentResponse,
+  GradeResult,
+} from './assessment';
 import { sessionMetrics, type SessionDraft } from './activeSession';
-import {
-  SCHOLAR_WINDOW,
-  calculateFocusScore,
-  calculateMasteryScore,
-  calculatePerformanceSummary,
-  calculateSessionScore,
-  currentStreak,
-  getRetentionLabel,
-  localDateKey,
-  nextStreak,
-  type ScoredSession,
-} from './scoring';
+import { currentStreak, localDateKey } from './scoring';
 
 /**
- * SCHOLAR data access.
+ * SCHOLAR data access (Phase 2: authenticated, server-authoritative).
  *
  * Every function lives at module scope, so `useStudentData()` returns the
  * same object on every render and can safely be used in hook dependencies.
- * Supabase errors are thrown as DataError instead of being swallowed.
+ * Row Level Security scopes every query to the signed-in student; academic
+ * results are only ever written by server functions (see
+ * supabase/migrations/*_phase2_auth_security.sql). Supabase errors are thrown
+ * as DataError instead of being swallowed.
  */
 
 export class DataError extends Error {
@@ -57,8 +54,8 @@ function unwrap<T>(action: string, result: QueryResult<T>): T {
 }
 
 // ── Change tracking ─────────────────────────────────────────────────────────
-// Incremented whenever the student's data is written, so screens know when
-// cached data is stale (see useAsyncData).
+// Incremented whenever the student's data is written (or the signed-in user
+// changes), so screens know when cached data is stale (see useAsyncData).
 
 let dataVersion = 0;
 
@@ -66,76 +63,102 @@ export function getDataVersion(): number {
   return dataVersion;
 }
 
-function markDataChanged(): void {
+export function markDataChanged(): void {
   dataVersion += 1;
 }
 
 // ── Profile ─────────────────────────────────────────────────────────────────
 
-const ENGINE_VERSION = 1;
+/** Sessions recorded by the server-authoritative (Phase 2) engine. */
+const ENGINE_VERSION = 2;
 
+interface ProfileRow {
+  display_name: string;
+  country: string;
+  country_code: string;
+  educational_stage: string;
+  next_goal_score: number;
+  target_opportunity: string;
+  target_required_score: number;
+  is_pro: boolean;
+}
+
+interface StatsRow {
+  scholar_score: number;
+  focus_score: number;
+  mastery_score: number;
+  avg_mastery: number;
+  streak: number;
+  last_study_date: string | null;
+  total_sessions: number;
+  total_study_seconds: number;
+}
+
+/** The signed-in student's profile and server-derived statistics. */
 async function getProfile(): Promise<StudentProfile> {
-  const rows = unwrap(
-    'Could not load your profile',
-    await supabase.from('app_settings').select('key, value'),
-  ) as { key: string; value: string }[];
-  const map: Record<string, string> = {};
-  rows.forEach((row) => {
-    map[row.key] = row.value;
-  });
-  const lastStudyDate = map['last_study_date'] || null;
-  const storedStreak = parseInt(map['streak'] || '0', 10) || 0;
+  const [profileRes, statsRes] = await Promise.all([
+    supabase.from('student_profiles').select('*').maybeSingle(),
+    supabase.from('student_stats').select('*').maybeSingle(),
+  ]);
+  if (profileRes.error) throw new DataError('Could not load your profile', profileRes.error);
+  if (statsRes.error) throw new DataError('Could not load your statistics', statsRes.error);
+  const profile = profileRes.data as ProfileRow | null;
+  if (!profile) throw new DataError('Your student profile was not found. Try signing out and in again.');
+  const stats = statsRes.data as StatsRow | null;
+
+  const lastStudyDate = stats?.last_study_date ?? null;
   return {
-    name: map['student_name'] || 'Student',
-    country: map['country'] || '',
-    countryCode: map['country_code'] || '',
-    educationalStage: map['educational_stage'] || 'high_school',
-    scholarScore: parseFloat(map['scholar_score'] || '0') || 0,
-    focusScore: parseFloat(map['focus_score'] || '0') || 0,
-    masteryScore: parseFloat(map['mastery_score'] || '0') || 0,
-    avgMastery: parseFloat(map['avg_mastery'] || '0') || 0,
-    streak: currentStreak(storedStreak, lastStudyDate, localDateKey()),
+    name: profile.display_name,
+    country: profile.country,
+    countryCode: profile.country_code,
+    educationalStage: profile.educational_stage,
+    scholarScore: Number(stats?.scholar_score ?? 0),
+    focusScore: Number(stats?.focus_score ?? 0),
+    masteryScore: Number(stats?.mastery_score ?? 0),
+    avgMastery: Number(stats?.avg_mastery ?? 0),
+    streak: currentStreak(stats?.streak ?? 0, lastStudyDate, localDateKey()),
     lastStudyDate,
-    totalSessions: parseInt(map['total_sessions'] || '0', 10) || 0,
-    totalStudySeconds: parseInt(map['total_study_seconds'] || '0', 10) || 0,
-    isPro: map['is_pro'] === 'true',
-    nextGoalScore: parseFloat(map['next_goal_score'] || '90') || 90,
-    targetOpportunity: map['target_opportunity'] || '',
-    targetRequiredScore: parseFloat(map['target_required_score'] || '0') || 0,
+    totalSessions: stats?.total_sessions ?? 0,
+    totalStudySeconds: Number(stats?.total_study_seconds ?? 0),
+    isPro: profile.is_pro,
+    nextGoalScore: Number(profile.next_goal_score),
+    targetOpportunity: profile.target_opportunity,
+    targetRequiredScore: Number(profile.target_required_score),
   };
 }
 
-/** Updates identity/preference settings. Performance values are derived, not editable. */
-async function updateProfile(
-  updates: Partial<
-    Pick<
-      StudentProfile,
-      | 'name'
-      | 'country'
-      | 'countryCode'
-      | 'educationalStage'
-      | 'isPro'
-      | 'nextGoalScore'
-      | 'targetOpportunity'
-      | 'targetRequiredScore'
-    >
-  >,
-): Promise<void> {
-  const keys: Record<string, string | number | boolean | undefined> = {
-    student_name: updates.name,
+export type ProfileUpdate = Partial<
+  Pick<
+    StudentProfile,
+    | 'name'
+    | 'country'
+    | 'countryCode'
+    | 'educationalStage'
+    | 'nextGoalScore'
+    | 'targetOpportunity'
+    | 'targetRequiredScore'
+  >
+>;
+
+/**
+ * Updates the student's identity/preference fields. Scores, streak, totals
+ * and Pro status are not client-editable (enforced by column privileges).
+ */
+async function updateProfile(updates: ProfileUpdate): Promise<void> {
+  const columns: Record<string, string | number | undefined> = {
+    display_name: updates.name,
     country: updates.country,
     country_code: updates.countryCode,
     educational_stage: updates.educationalStage,
-    is_pro: updates.isPro,
     next_goal_score: updates.nextGoalScore,
     target_opportunity: updates.targetOpportunity,
     target_required_score: updates.targetRequiredScore,
   };
-  const rows = Object.entries(keys)
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => ({ key, value: String(value), updated_at: new Date().toISOString() }));
-  if (rows.length === 0) return;
-  const { error } = await supabase.from('app_settings').upsert(rows, { onConflict: 'key' });
+  const patch = Object.fromEntries(Object.entries(columns).filter(([, v]) => v !== undefined));
+  if (Object.keys(patch).length === 0) return;
+  const { data: auth } = await supabase.auth.getUser();
+  if (!auth.user) throw new DataError('Could not update your profile', { message: 'You are not signed in' });
+  const { error } = await supabase.from('student_profiles').update(patch).eq('user_id', auth.user.id);
   if (error) throw new DataError('Could not update your profile', error);
   markDataChanged();
 }
@@ -156,9 +179,9 @@ async function getTopics(subjectId: string): Promise<Topic[]> {
   ) as Topic[];
 }
 
-// ── Sessions & mastery ──────────────────────────────────────────────────────
+// ── Sessions & mastery (read: RLS limits every query to the student) ────────
 
-/** Sessions recorded by the Phase 1 engine, newest first (includes ended-early). */
+/** Recorded sessions, newest first (includes ended-early). */
 async function getSessionHistory(limit: number = 20): Promise<StudySession[]> {
   return unwrap(
     'Could not load your study sessions',
@@ -171,21 +194,7 @@ async function getSessionHistory(limit: number = 20): Promise<StudySession[]> {
   ) as StudySession[];
 }
 
-/** Valid (completed) sessions, newest first. */
-async function getValidSessions(limit: number = SCHOLAR_WINDOW): Promise<StudySession[]> {
-  return unwrap(
-    'Could not load your study sessions',
-    await supabase
-      .from('study_sessions')
-      .select('*')
-      .gte('engine_version', ENGINE_VERSION)
-      .eq('completed', true)
-      .order('ended_at', { ascending: false })
-      .limit(limit),
-  ) as StudySession[];
-}
-
-/** Valid sessions completed on a local calendar date ('YYYY-MM-DD'). */
+/** Valid (completed) sessions completed on a local calendar date ('YYYY-MM-DD'). */
 async function getSessionsOnDate(localDate: string): Promise<StudySession[]> {
   return unwrap(
     "Could not load today's sessions",
@@ -213,11 +222,11 @@ async function getSessionAnswers(sessionId: string): Promise<AssessmentAnswer[]>
       .from('assessment_answers')
       .select('*')
       .eq('session_id', sessionId)
-      .order('created_at'),
+      .order('position'),
   ) as AssessmentAnswer[];
 }
 
-/** Per-assessment mastery results (Phase 1 rows only), newest first. */
+/** Per-assessment mastery results, newest first. */
 async function getMasteryEvents(limit: number = 300): Promise<MasteryRecord[]> {
   return unwrap(
     'Could not load mastery records',
@@ -230,114 +239,123 @@ async function getMasteryEvents(limit: number = 300): Promise<MasteryRecord[]> {
   ) as MasteryRecord[];
 }
 
-export interface RecordSessionInput {
-  draft: SessionDraft;
-  graded: GradedAssessment;
-  endReason: SessionEndReason;
+// ── Study flow (writes: server functions only) ──────────────────────────────
+
+async function rpc<T>(action: string, fn: string, args: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.rpc(fn, args);
+  if (error) throw new DataError(action, error);
+  if (data === null || data === undefined) throw new DataError(action, { message: 'No data returned' });
+  return data as T;
+}
+
+export interface StartedRun {
+  runId: string;
+  startedAt: string;
+  plannedDurationMin: number;
+  breakMin: number;
+}
+
+/** Starts a study session on the server (server clock, mode rules). */
+async function startStudySession(input: {
+  subjectId: string;
+  topicId: string | null;
+  mode: StudyMode;
+  plannedMin: number;
+}): Promise<StartedRun> {
+  const r = await rpc<{ run_id: string; started_at: string; planned_duration_min: number; break_min: number }>(
+    'Could not start your study session',
+    'start_study_session',
+    { p_subject_id: input.subjectId, p_topic_id: input.topicId, p_mode: input.mode, p_planned_min: input.plannedMin },
+  );
+  return {
+    runId: r.run_id,
+    startedAt: r.started_at,
+    plannedDurationMin: r.planned_duration_min,
+    breakMin: r.break_min,
+  };
+}
+
+/** Asks the server for an assessment (questions without answer keys). */
+async function startAssessment(runId: string, kind: AssessmentKind, topic: string | null): Promise<Assessment> {
+  const r = await rpc<{
+    attempt_id: string;
+    kind: AssessmentKind;
+    subject: string;
+    topic: string | null;
+    topic_question_count: number;
+    questions: Assessment['questions'];
+  }>('Could not prepare your assessment', 'start_assessment', { p_run_id: runId, p_kind: kind, p_topic: topic });
+  return {
+    attemptId: r.attempt_id,
+    kind: r.kind,
+    subject: r.subject,
+    topic: r.topic,
+    topicQuestionCount: r.topic_question_count,
+    questions: r.questions,
+  };
+}
+
+/** Submits the chosen options; the server grades them. */
+async function gradeAssessment(attemptId: string, responses: AssessmentResponse[]): Promise<GradeResult> {
+  const r = await rpc<{
+    attempt_id: string;
+    kind: AssessmentKind;
+    correct: number;
+    total: number;
+    accuracy_pct: number;
+    mastery_pct: number;
+    passed: boolean;
+  }>('Could not submit your assessment', 'grade_assessment', {
+    p_attempt_id: attemptId,
+    p_responses: responses.map((r) => ({
+      question_id: r.questionId,
+      chosen_display_index: r.chosenDisplayIndex,
+      time_spent_sec: Math.round(r.timeSpentSec),
+    })),
+  });
+  return {
+    attemptId: r.attempt_id,
+    kind: r.kind,
+    correct: r.correct,
+    total: r.total,
+    accuracyPct: Number(r.accuracy_pct),
+    masteryPct: Number(r.mastery_pct),
+    passed: r.passed,
+  };
+}
+
+function deviceTimeZone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  } catch {
+    return 'UTC';
+  }
 }
 
 /**
- * Scores and saves a finished session in one transaction
- * (record_study_session): the session, every answer, a mastery record and the
- * refreshed profile summary. Returns the new session id.
+ * Records the session after its assessment was graded. The client sends only
+ * what it observed (timing, check-ins, exit attempts); the server validates it
+ * and computes completion, Focus, Mastery, Session Score, Scholar Score and
+ * streak. Safe to retry: a run can only be recorded once.
  */
-async function recordSession({ draft, graded, endReason }: RecordSessionInput): Promise<string> {
+async function recordSession(draft: SessionDraft): Promise<string> {
   const metrics = sessionMetrics(draft);
-  const { config } = draft;
-  const completed = endReason !== 'prove_it_failed';
-
-  const focus = calculateFocusScore({
-    plannedStudySec: metrics.plannedStudySec,
-    actualStudySec: metrics.actualStudySec,
-    pausedSec: metrics.pausedSec,
-    exitAttempts: draft.exitAttempts,
-    checkIns: draft.checkIns,
+  const r = await rpc<{ session_id: string }>('Could not save your session', 'record_study_session', {
+    p_run_id: draft.runId,
+    p_timing: {
+      actual_study_sec: metrics.actualStudySec,
+      paused_sec: metrics.pausedSec,
+      break_sec: metrics.breakSec,
+      check_ins: draft.checkIns,
+      exit_attempts: draft.exitAttempts,
+    },
+    p_timezone: deviceTimeZone(),
   });
-  const mastery = calculateMasteryScore(graded.masteryPct);
-  const sessionScore = calculateSessionScore(focus, mastery);
-  const localDate = localDateKey(new Date(metrics.endedAt));
-
-  const [profile, history] = await Promise.all([getProfile(), getValidSessions(SCHOLAR_WINDOW)]);
-  const scored: ScoredSession = {
-    session_score: sessionScore,
-    focus_component: focus,
-    mastery_component: mastery,
-    mastery_pct: graded.masteryPct,
-  };
-  const before = calculatePerformanceSummary(history);
-  const after = completed ? calculatePerformanceSummary([scored, ...history]) : before;
-  const streakAfter = completed
-    ? nextStreak(profile.streak, profile.lastStudyDate, localDate)
-    : profile.streak;
-  const lastStudyDate =
-    completed && (!profile.lastStudyDate || profile.lastStudyDate < localDate)
-      ? localDate
-      : profile.lastStudyDate;
-
-  const session = {
-    subject_id: config.subjectId,
-    topic_id: config.topicId,
-    subject_name: config.subjectName,
-    topic_name: config.topicName,
-    study_mode: config.mode,
-    planned_duration_min: config.plannedStudyMin,
-    actual_duration_sec: metrics.actualStudySec,
-    paused_duration_sec: metrics.pausedSec,
-    break_duration_sec: metrics.breakSec,
-    focus_component: focus,
-    mastery_component: mastery,
-    session_score: sessionScore,
-    mastery_pct: graded.masteryPct,
-    assessment_accuracy: graded.accuracyPct,
-    assessment_total: graded.total,
-    assessment_correct: graded.correct,
-    retention_label: getRetentionLabel(graded.accuracyPct),
-    completed,
-    end_reason: endReason,
-    exit_attempts: draft.exitAttempts,
-    interaction_count: draft.checkIns,
-    local_date: localDate,
-    scholar_score_before: before.scholarScore,
-    scholar_score_after: after.scholarScore,
-    streak_after: streakAfter,
-    started_at: metrics.startedAt,
-    ended_at: metrics.endedAt,
-  };
-
-  const answers = graded.answers.map((a) => ({
-    question_id: a.questionId,
-    question_text: a.questionText,
-    options: a.options,
-    correct_index: a.correctIndex,
-    chosen_index: a.chosenIndex,
-    difficulty: a.difficulty,
-    is_correct: a.isCorrect,
-    time_spent_sec: a.timeSpentSec,
-  }));
-
-  const summary = completed
-    ? {
-        scholar_score: String(after.scholarScore),
-        focus_score: String(after.focusScore),
-        mastery_score: String(after.masteryScore),
-        avg_mastery: String(after.avgMasteryPct),
-        streak: String(streakAfter),
-        last_study_date: lastStudyDate ?? localDate,
-      }
-    : {};
-
-  const { data, error } = await supabase.rpc('record_study_session', {
-    p_session: session,
-    p_answers: answers,
-    p_summary: summary,
-  });
-  if (error) throw new DataError('Could not save your session', error);
-  if (typeof data !== 'string') throw new DataError('Could not save your session', { message: 'No session id returned' });
   markDataChanged();
-  return data;
+  return r.session_id;
 }
 
-// ── Demo / social data (unchanged in Phase 1) ───────────────────────────────
+// ── Reference / demo / social data (read-only) ──────────────────────────────
 
 async function getAchievements(): Promise<{ all: Achievement[]; earned: string[] }> {
   const [allRes, earnedRes] = await Promise.all([
@@ -406,11 +424,13 @@ const studentData = {
   getSubjects,
   getTopics,
   getSessionHistory,
-  getValidSessions,
   getSessionsOnDate,
   getSession,
   getSessionAnswers,
   getMasteryEvents,
+  startStudySession,
+  startAssessment,
+  gradeAssessment,
   recordSession,
   getAchievements,
   getLeaderboard,

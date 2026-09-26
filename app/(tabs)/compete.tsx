@@ -216,6 +216,9 @@ export default function CompeteScreen() {
 
       {activeTab === 'friends' ? (
         <View style={styles.friendsList}>
+          {friends.length === 0 ? (
+            <Text style={styles.loadingText}>No friends yet.</Text>
+          ) : null}
           {friends.map((friend, i) => (
             <View key={friend.id} style={styles.leaderboardRow}>
               <View style={styles.rankContainer}>

@@ -17,7 +17,6 @@ import { ScoreRing } from '@/components/ScoreRing';
 import { Card, ProgressBar, Badge, ErrorState } from '@/components/ui';
 import { useStudentData } from '@/lib/useStudentData';
 import { useAsyncData } from '@/lib/useAsyncData';
-import { getQuestionById } from '@/lib/questionBank';
 import { formatStudyTime } from '@/lib/scoring';
 
 export default function ResultsScreen() {
@@ -245,9 +244,7 @@ export default function ResultsScreen() {
         <View style={styles.assessmentSummary}>
           <Text style={styles.impactTitle}>Answer Review</Text>
           {answers.map((answer, i) => {
-            const explanation = answer.question_id
-              ? getQuestionById(answer.question_id)?.explanation
-              : undefined;
+            const { explanation } = answer;
             return (
               <Card key={answer.id} padding={Spacing.md} style={styles.reviewCard}>
                 <View style={styles.reviewHeader}>

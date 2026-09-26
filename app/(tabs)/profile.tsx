@@ -32,6 +32,7 @@ import {
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
+import { useAuth } from '@/lib/auth';
 import { useAsyncData } from '@/lib/useAsyncData';
 import { ScoreRing } from '@/components/ScoreRing';
 import { Card, SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
@@ -64,6 +65,8 @@ type ProfileTab = 'overview' | 'transcript' | 'achievements' | 'friends';
 export default function ProfileScreen() {
   const router = useRouter();
   const data = useStudentData();
+  const { user, signOut } = useAuth();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('overview');
   const query = useAsyncData(async () => {
     const [profile, masteryEvents, sessions, achievements, friends, challenges] = await Promise.all([
@@ -407,6 +410,9 @@ export default function ProfileScreen() {
           <View style={styles.friendsSection}>
             <SectionHeader title="Friends" subtitle={`${friends.filter(f => f.status === 'accepted').length} connections`} />
             <Card padding={Spacing.sm}>
+              {friends.length === 0 ? (
+                <Text style={styles.emptyText}>No friends yet.</Text>
+              ) : null}
               {friends.map((f) => (
                 <View key={f.id} style={styles.friendRow}>
                   <View style={styles.friendAvatar}>
@@ -434,6 +440,9 @@ export default function ProfileScreen() {
           <View style={styles.friendsSection}>
             <SectionHeader title="Challenges" subtitle={`${activeChallenges.length} active`} />
             <Card padding={Spacing.sm}>
+              {challenges.length === 0 ? (
+                <Text style={styles.emptyText}>No challenges yet.</Text>
+              ) : null}
               {activeChallenges.map((c) => (
                 <View key={c.id} style={styles.challengeRow}>
                   <View style={styles.challengeInfo}>
@@ -476,6 +485,22 @@ export default function ProfileScreen() {
         <Text style={styles.trustNoteText}>
           Scores come only from your recorded study sessions and assessments.
         </Text>
+      </View>
+
+      <View style={styles.accountCard}>
+        <Text style={styles.accountLabel}>Signed in as</Text>
+        <Text style={styles.accountEmail}>{user?.email ?? '—'}</Text>
+        {signOutError ? <Text style={styles.accountError}>{signOutError}</Text> : null}
+        <TouchableOpacity
+          style={styles.signOutButton}
+          onPress={() => {
+            setSignOutError(null);
+            signOut().catch((e) => setSignOutError(e instanceof Error ? e.message : String(e)));
+          }}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.signOutText}>SIGN OUT</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.bottomSpacer} />
@@ -1070,5 +1095,44 @@ const styles = StyleSheet.create({
   },
   bottomSpacer: {
     height: Spacing.xxl,
+  },
+  accountCard: {
+    backgroundColor: Colors.neutral[0],
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  accountLabel: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.neutral[500],
+  },
+  accountEmail: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 14,
+    color: Colors.neutral[900],
+    marginTop: 2,
+  },
+  accountError: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.error[600],
+    marginTop: Spacing.sm,
+  },
+  signOutButton: {
+    marginTop: Spacing.md,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: Colors.neutral[200],
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  signOutText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 13,
+    color: Colors.neutral[700],
+    letterSpacing: 0.5,
   },
 });

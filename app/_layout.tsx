@@ -10,6 +10,7 @@ import {
 } from '@expo-google-fonts/inter';
 import * as SplashScreen from 'expo-splash-screen';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
+import { AuthProvider, useAuth } from '@/lib/auth';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -23,24 +24,43 @@ export default function RootLayout() {
     'Inter-Bold': Inter_700Bold,
   });
 
-  useEffect(() => {
-    if (fontsLoaded || fontError) {
-      SplashScreen.hideAsync();
-    }
-  }, [fontsLoaded, fontError]);
-
   if (!fontsLoaded && !fontError) {
     return null;
   }
 
   return (
-    <>
-      <Stack screenOptions={{ headerShown: false }}>
+    <AuthProvider>
+      <RootNavigator />
+      <StatusBar style="dark" />
+    </AuthProvider>
+  );
+}
+
+function RootNavigator() {
+  const { session, initializing } = useAuth();
+
+  // Keep the splash screen up while the stored session is being restored.
+  useEffect(() => {
+    if (!initializing) SplashScreen.hideAsync();
+  }, [initializing]);
+
+  if (initializing) return null;
+
+  const signedIn = !!session;
+  return (
+    <Stack screenOptions={{ headerShown: false }}>
+      <Stack.Protected guard={signedIn}>
+        <Stack.Screen name="(tabs)" />
         <Stack.Screen name="session" options={{ gestureEnabled: false }} />
         <Stack.Screen name="assessment" options={{ gestureEnabled: false }} />
-        <Stack.Screen name="+not-found" />
-      </Stack>
-      <StatusBar style="dark" />
-    </>
+        <Stack.Screen name="results" />
+        <Stack.Screen name="pro" />
+      </Stack.Protected>
+      <Stack.Protected guard={!signedIn}>
+        <Stack.Screen name="sign-in" />
+        <Stack.Screen name="sign-up" />
+      </Stack.Protected>
+      <Stack.Screen name="+not-found" />
+    </Stack>
   );
 }

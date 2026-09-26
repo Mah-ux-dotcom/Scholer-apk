@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { StyleSheet, View, Text, TouchableOpacity, Platform, Modal } from 'react-native';
+import { StyleSheet, View, Text, TouchableOpacity, Platform, Modal, ActivityIndicator } from 'react-native';
 import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
 import { X, Pause, Play, Brain, Shield, CheckCircle2, Coffee } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
@@ -24,6 +24,7 @@ import {
   suspendTimer,
 } from '@/lib/studyTimer';
 import { useStudyTimer } from '@/lib/useStudyTimer';
+import { useStudentData } from '@/lib/useStudentData';
 
 export default function SessionScreen() {
   const router = useRouter();
@@ -53,14 +54,86 @@ export default function SessionScreen() {
     );
   }
 
-  return <ActiveSession config={setup.config} resumeDraft={setup.resumeDraft} />;
+  if (setup.resumeDraft) {
+    return (
+      <ActiveSession
+        config={setup.resumeDraft.config}
+        runId={setup.resumeDraft.runId}
+        resumeDraft={setup.resumeDraft}
+      />
+    );
+  }
+
+  return <StartingSession config={setup.config} />;
+}
+
+/**
+ * Creates the study run on the server first: the server records the start
+ * time and fixes the planned duration for the mode. The timer starts only
+ * once that has succeeded.
+ */
+function StartingSession({ config }: { config: SessionConfig }) {
+  const router = useRouter();
+  const data = useStudentData();
+  const [run, setRun] = useState<{ runId: string; config: SessionConfig } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const startedRef = useRef(false);
+
+  const start = useCallback(async () => {
+    setError(null);
+    try {
+      const started = await data.startStudySession({
+        subjectId: config.subjectId,
+        topicId: config.topicId,
+        mode: config.mode,
+        plannedMin: config.plannedStudyMin,
+      });
+      setRun({
+        runId: started.runId,
+        config: { ...config, plannedStudyMin: started.plannedDurationMin, breakMin: started.breakMin },
+      });
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [config, data]);
+
+  useEffect(() => {
+    if (startedRef.current) return;
+    startedRef.current = true;
+    start();
+  }, [start]);
+
+  if (run) return <ActiveSession config={run.config} runId={run.runId} resumeDraft={null} />;
+
+  return (
+    <View style={[styles.container, styles.invalidContainer]}>
+      {error ? (
+        <>
+          <Text style={styles.invalidTitle}>{error}</Text>
+          <TouchableOpacity style={styles.continueButton} onPress={start}>
+            <Text style={styles.continueButtonText}>TRY AGAIN</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.proveItButton} onPress={() => router.back()}>
+            <Text style={styles.proveItButtonText}>GO BACK</Text>
+          </TouchableOpacity>
+        </>
+      ) : (
+        <>
+          <ActivityIndicator size="large" color={Colors.primary[400]} />
+          <Text style={styles.invalidTitle}>Starting your session...</Text>
+        </>
+      )}
+    </View>
+  );
 }
 
 function ActiveSession({
   config,
+  runId,
   resumeDraft,
 }: {
   config: SessionConfig;
+  runId: string;
   resumeDraft: SessionDraft | null;
 }) {
   const router = useRouter();
@@ -100,13 +173,14 @@ function ActiveSession({
     setShowExitModal(false);
     goToAssessment({
       config,
+      runId,
       exit: 'completed',
       timer: state,
       exitAttempts,
       checkIns,
       lastCheckInAt,
     });
-  }, [state, config, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
+  }, [state, config, runId, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
 
   const handleExitAttempt = useCallback(() => {
     if (finishedRef.current) return;
@@ -140,13 +214,14 @@ function ActiveSession({
     setShowExitModal(false);
     goToAssessment({
       config,
+      runId,
       exit: snapshot.phase === 'completed' ? 'completed' : 'prove_it',
       timer: snapshot,
       exitAttempts,
       checkIns,
       lastCheckInAt,
     });
-  }, [state, timer, config, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
+  }, [state, timer, config, runId, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
 
   const checkInReadyAt =
     lastCheckInAt === null ? 0 : lastCheckInAt + CHECK_IN_INTERVAL_SEC * 1000;

@@ -11,45 +11,30 @@ import {
 import { useRouter, useNavigation } from 'expo-router';
 import { Brain, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
-import {
-  createAssessment,
-  gradeAssessment,
-  type Assessment,
-  type GradedAssessment,
-} from '@/lib/assessment';
+import type { Assessment, GradeResult } from '@/lib/assessment';
 import {
   clearPendingSession,
   getPendingSession,
   sessionConfigToParams,
   type SessionDraft,
 } from '@/lib/activeSession';
-import { PROVE_IT_PASS_PCT, passesProveIt } from '@/lib/scoring';
+import { PROVE_IT_PASS_PCT } from '@/lib/scoring';
+import { resolveSubject, resolveTopic } from '@/lib/topics';
 import { useStudentData } from '@/lib/useStudentData';
 import { ErrorState } from '@/components/ui';
-import type { SessionEndReason } from '@/lib/types';
 
 const QUESTION_DIFFICULTY = ['Easy', 'Medium', 'Hard', 'Expert'];
 
 type Stage =
   | { kind: 'answering' }
-  | { kind: 'prove_it_failed'; graded: GradedAssessment }
+  | { kind: 'grading' }
+  | { kind: 'prove_it_failed'; graded: GradeResult }
   | { kind: 'saving' }
-  | { kind: 'save_failed'; graded: GradedAssessment; endReason: SessionEndReason; message: string };
+  | { kind: 'save_failed'; message: string };
 
 export default function AssessmentScreen() {
   const router = useRouter();
   const [draft] = useState<SessionDraft | null>(() => getPendingSession());
-  const [setup] = useState<{ assessment: Assessment | null; error: string | null }>(() => {
-    if (!draft) return { assessment: null, error: null };
-    try {
-      return {
-        assessment: createAssessment(draft.config.subjectName, draft.config.topicName),
-        error: null,
-      };
-    } catch (e) {
-      return { assessment: null, error: e instanceof Error ? e.message : String(e) };
-    }
-  });
 
   if (!draft) {
     return (
@@ -62,15 +47,48 @@ export default function AssessmentScreen() {
     );
   }
 
-  if (!setup.assessment) {
-    return (
-      <View style={styles.loadingContainer}>
-        <ErrorState message={setup.error ?? 'The assessment could not be prepared.'} />
-      </View>
-    );
-  }
+  return <AssessmentLoader draft={draft} />;
+}
 
-  return <AssessmentRunner draft={draft} assessment={setup.assessment} />;
+/** Requests the assessment from the server (questions without answer keys). */
+function AssessmentLoader({ draft }: { draft: SessionDraft }) {
+  const data = useStudentData();
+  const [assessment, setAssessment] = useState<Assessment | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const requestedRef = useRef(false);
+
+  const load = useCallback(async () => {
+    setError(null);
+    const subject = resolveSubject(draft.config.subjectName);
+    const topic = subject ? resolveTopic(subject, draft.config.topicName) : null;
+    try {
+      setAssessment(
+        await data.startAssessment(draft.runId, draft.exit === 'completed' ? 'completion' : 'prove_it', topic),
+      );
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, [data, draft]);
+
+  useEffect(() => {
+    if (requestedRef.current) return;
+    requestedRef.current = true;
+    load();
+  }, [load]);
+
+  if (assessment) return <AssessmentRunner draft={draft} assessment={assessment} />;
+  return (
+    <View style={styles.loadingContainer}>
+      {error ? (
+        <ErrorState message={error} onRetry={load} />
+      ) : (
+        <>
+          <ActivityIndicator size="large" color={Colors.primary[500]} />
+          <Text style={styles.loadingText}>Preparing your assessment...</Text>
+        </>
+      )}
+    </View>
+  );
 }
 
 function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessment: Assessment }) {
@@ -114,27 +132,20 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
     [questions, currentIndex],
   );
 
-  const save = useCallback(
-    async (graded: GradedAssessment, endReason: SessionEndReason) => {
-      setStage({ kind: 'saving' });
-      try {
-        const sessionId = await data.recordSession({ draft, graded, endReason });
-        clearPendingSession();
-        leavingRef.current = true;
-        router.replace(`/results?sessionId=${encodeURIComponent(sessionId)}`);
-      } catch (e) {
-        setStage({
-          kind: 'save_failed',
-          graded,
-          endReason,
-          message: e instanceof Error ? e.message : String(e),
-        });
-      }
-    },
-    [data, draft, router],
-  );
+  /** The server derives completion status and every score when recording. */
+  const save = useCallback(async () => {
+    setStage({ kind: 'saving' });
+    try {
+      const sessionId = await data.recordSession(draft);
+      clearPendingSession();
+      leavingRef.current = true;
+      router.replace(`/results?sessionId=${encodeURIComponent(sessionId)}`);
+    } catch (e) {
+      setStage({ kind: 'save_failed', message: e instanceof Error ? e.message : String(e) });
+    }
+  }, [data, draft, router]);
 
-  const handleSubmit = useCallback(() => {
+  const handleSubmit = useCallback(async () => {
     if (!allAnswered) {
       setSubmitError('Answer every question before submitting.');
       return;
@@ -143,10 +154,15 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
     const elapsed = (Date.now() - questionStartRef.current) / 1000;
     const finalTimes = { ...timeSpent, [q.id]: (timeSpent[q.id] ?? 0) + elapsed };
 
-    let graded: GradedAssessment;
+    setTimeSpent(finalTimes);
+    questionStartRef.current = Date.now();
+    setSubmitError(null);
+    setStage({ kind: 'grading' });
+
+    let graded: GradeResult;
     try {
-      graded = gradeAssessment(
-        assessment,
+      graded = await data.gradeAssessment(
+        assessment.attemptId,
         questions.map((question) => ({
           questionId: question.id,
           chosenDisplayIndex: answers[question.id] ?? -1,
@@ -154,18 +170,23 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
         })),
       );
     } catch (e) {
-      setSubmitError(e instanceof Error ? e.message : String(e));
+      const message = e instanceof Error ? e.message : String(e);
+      // A retry after a lost response: the server already graded it, so record.
+      if (/already been submitted/i.test(message)) {
+        save();
+        return;
+      }
+      setStage({ kind: 'answering' });
+      setSubmitError(message);
       return;
     }
 
-    if (draft.exit === 'completed') {
-      save(graded, 'completed');
-    } else if (passesProveIt(graded.accuracyPct)) {
-      save(graded, 'prove_it_passed');
-    } else {
+    if (graded.kind === 'prove_it' && !graded.passed) {
       setStage({ kind: 'prove_it_failed', graded });
+    } else {
+      save();
     }
-  }, [allAnswered, questions, currentIndex, timeSpent, answers, assessment, draft.exit, save]);
+  }, [allAnswered, questions, currentIndex, timeSpent, answers, assessment.attemptId, data, save]);
 
   const handleReturnToStudy = useCallback(() => {
     leavingRef.current = true;
@@ -173,11 +194,13 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
     router.replace(`/session?${params.toString()}`);
   }, [config, router]);
 
-  if (stage.kind === 'saving') {
+  if (stage.kind === 'saving' || stage.kind === 'grading') {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={Colors.primary[500]} />
-        <Text style={styles.loadingText}>Saving your results...</Text>
+        <Text style={styles.loadingText}>
+          {stage.kind === 'grading' ? 'Checking your answers...' : 'Saving your results...'}
+        </Text>
       </View>
     );
   }
@@ -187,7 +210,7 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
       <View style={styles.loadingContainer}>
         <ErrorState
           message={`${stage.message}. Your answers are kept — try again.`}
-          onRetry={() => save(stage.graded, stage.endReason)}
+          onRetry={save}
         />
       </View>
     );
@@ -209,7 +232,7 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
           </TouchableOpacity>
           <TouchableOpacity
             style={styles.secondaryButton}
-            onPress={() => save(graded, 'prove_it_failed')}
+            onPress={save}
             activeOpacity={0.85}
           >
             <Text style={styles.secondaryButtonText}>END SESSION ANYWAY</Text>

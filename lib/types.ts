@@ -73,6 +73,8 @@ export interface AssessmentAnswer {
   difficulty: number;
   is_correct: boolean;
   time_spent_sec: number;
+  /** Copied from the server question bank when the session is recorded. */
+  explanation: string | null;
 }
 
 /**

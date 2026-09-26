@@ -29,7 +29,7 @@ import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
 import { useAsyncData } from '@/lib/useAsyncData';
 import { CUSTOM_DURATION_OPTIONS, STUDY_MODES } from '@/lib/scoring';
-import { hasQuestionsForSubject } from '@/lib/questionBank';
+import { hasQuestionsForSubject } from '@/lib/topics';
 import { sessionConfigToParams } from '@/lib/activeSession';
 import { Card, SectionHeader, Badge, ErrorState } from '@/components/ui';
 import type { Subject, Topic, StudyMode } from '@/lib/types';

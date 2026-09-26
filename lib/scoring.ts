@@ -1,8 +1,12 @@
 /**
  * SCHOLAR scoring (Phase 1).
  *
- * All formulas are deterministic, pure functions so they can be unit-tested
- * and later moved server-side (Phase 2) without behavioural changes.
+ * All formulas are deterministic, pure functions. Since Phase 2 the database
+ * is authoritative: public.scholar_focus_score, public.scholar_refresh_stats
+ * and public.record_study_session (supabase/migrations/*_phase2_auth_security.sql)
+ * implement the same formulas and compute every stored score. The client uses
+ * these functions only for display helpers; tests/db/security.test.mjs checks
+ * that SQL and TypeScript agree. Change both together.
  *
  * ── SESSION SCORE (0–100) ───────────────────────────────────────────────────
  *   Session Score = Focus (0–30) + Mastery (0–70)          → the 30 / 70 split
