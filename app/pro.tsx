@@ -84,7 +84,13 @@ export default function ProScreen() {
 
     // For the prototype, simulate the purchase flow:
     setTimeout(async () => {
-      await data.updateProfile({ isPro: true });
+      try {
+        await data.updateProfile({ isPro: true });
+      } catch (e) {
+        setPurchasing(false);
+        Alert.alert('Something went wrong', e instanceof Error ? e.message : String(e));
+        return;
+      }
       setPurchasing(false);
       Alert.alert(
         'SCHOLAR PRO Activated',

@@ -1,4 +1,3 @@
-import { useEffect, useState, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -12,50 +11,40 @@ import { useRouter } from 'expo-router';
 import {
   Flame,
   TrendingUp,
-  Trophy,
   ArrowRight,
   Globe,
-  Target,
   Clock,
   Brain,
   ChevronRight,
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
+import { useAsyncData } from '@/lib/useAsyncData';
 import { ScoreRing, ProgressRing } from '@/components/ScoreRing';
-import { Card, SectionHeader, ProgressBar, Badge } from '@/components/ui';
-import type { StudentProfile, MasteryRecord, LeaderboardEntry } from '@/lib/types';
+import { Card, SectionHeader, ProgressBar, Badge, ErrorState } from '@/components/ui';
+import {
+  formatStudyTime,
+  localDateKey,
+  recencyWeightedMean,
+  recommendFocusArea,
+  summarizeMastery,
+  type MasteryTrend,
+} from '@/lib/scoring';
+
+const TREND_SYMBOL: Record<MasteryTrend, string> = { up: '↑', down: '↓', flat: '→', new: '•' };
 
 export default function HomeScreen() {
   const router = useRouter();
   const data = useStudentData();
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [mastery, setMastery] = useState<MasteryRecord[]>([]);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
-  const [loading, setLoading] = useState(true);
-
-  const loadData = useCallback(async () => {
-    const [p, m, lb] = await Promise.all([
+  const home = useAsyncData(async () => {
+    const [profile, masteryEvents, leaderboard, today] = await Promise.all([
       data.getProfile(),
-      data.getMasteryRecords(),
+      data.getMasteryEvents(),
       data.getLeaderboard('global'),
+      data.getSessionsOnDate(localDateKey()),
     ]);
-    setProfile(p);
-    setMastery(m);
-    setLeaderboard(lb);
-    setLoading(false);
-  }, [data]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
+    return { profile, masteryEvents, leaderboard, today };
+  });
 
   const greeting = (() => {
     const hour = new Date().getHours();
@@ -64,7 +53,7 @@ export default function HomeScreen() {
     return 'Good evening';
   })();
 
-  if (loading) {
+  if (home.loading) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.loadingText}>Loading...</Text>
@@ -72,73 +61,77 @@ export default function HomeScreen() {
     );
   }
 
-  const topThree = leaderboard.slice(0, 3);
-  const myEntry = leaderboard.find((e) => e.is_current_student);
-  const myRank = myEntry
-    ? leaderboard.findIndex((e) => e.is_current_student) + 1
-    : profile?.globalRank || 0;
-  const recommendedSubject = mastery[0]?.subject_name || 'Physics';
-  const recommendedMastery = mastery.find((m) => m.subject_name === 'Physics');
+  if (!home.data) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState message={home.error?.message ?? 'Could not load your data'} onRetry={home.reload} />
+      </View>
+    );
+  }
+
+  const { profile, masteryEvents, leaderboard, today } = home.data;
+  const subjectMastery = summarizeMastery(masteryEvents);
+  const recommendation = recommendFocusArea(subjectMastery);
+  // Demo leaderboard rows only; the student's real ranking arrives in Phase 3.
+  const topThree = leaderboard.filter((e) => !e.is_current_student).slice(0, 3);
+  const studiedTodaySec = today.reduce((sum, s) => sum + s.actual_duration_sec, 0);
+  const masteryToday =
+    today.length > 0
+      ? Math.round(recencyWeightedMean(today.map((s) => Number(s.mastery_pct))))
+      : null;
 
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={<RefreshControl refreshing={home.refreshing} onRefresh={home.refresh} />}
       showsVerticalScrollIndicator={false}
     >
+      {home.error ? <ErrorState compact message={home.error.message} onRetry={home.reload} /> : null}
+
       <View style={styles.header}>
         <View>
           <Text style={styles.greeting}>{greeting},</Text>
-          <Text style={styles.name}>{profile?.name}</Text>
+          <Text style={styles.name}>{profile.name}</Text>
         </View>
         <View style={styles.flagContainer}>
-          <Text style={styles.flagEmoji}>
-            {countryCodeToEmoji(profile?.countryCode || '')}
-          </Text>
+          <Text style={styles.flagEmoji}>{countryCodeToEmoji(profile.countryCode)}</Text>
         </View>
       </View>
 
       <View style={styles.goalBanner}>
         <View style={styles.goalLeft}>
           <Flame size={20} color={Colors.warning[500]} strokeWidth={2} />
-          <Text style={styles.goalText}>
-            Reach {profile?.nextGoalScore} Scholar Score
-          </Text>
+          <Text style={styles.goalText}>Reach {profile.nextGoalScore} Scholar Score</Text>
         </View>
         <Text style={styles.goalProgress}>
-          {(profile?.scholarScore || 0).toFixed(1)} → {profile?.nextGoalScore}
+          {profile.scholarScore.toFixed(1)} → {profile.nextGoalScore}
         </Text>
       </View>
 
       <Card style={styles.scoreCard} padding={Spacing.lg}>
         <View style={styles.scoreRow}>
-          <ScoreRing
-            score={profile?.scholarScore || 0}
-            size={110}
-            label="Scholar"
-            color={Colors.primary[500]}
-          />
+          <ScoreRing score={profile.scholarScore} size={110} label="Scholar" color={Colors.primary[500]} />
           <View style={styles.scoreDetails}>
             <View style={styles.scoreStatRow}>
               <TrendingUp size={18} color={Colors.success[500]} strokeWidth={2} />
               <View>
-                <Text style={styles.scoreStatValue}>{profile?.focusScore}</Text>
+                <Text style={styles.scoreStatValue}>{profile.focusScore.toFixed(1)}/30</Text>
                 <Text style={styles.scoreStatLabel}>Focus Score</Text>
               </View>
             </View>
             <View style={styles.scoreStatRow}>
               <Brain size={18} color={Colors.accent[500]} strokeWidth={2} />
               <View>
-                <Text style={styles.scoreStatValue}>{profile?.masteryScore}</Text>
+                <Text style={styles.scoreStatValue}>{profile.masteryScore.toFixed(1)}/70</Text>
                 <Text style={styles.scoreStatLabel}>Mastery Score</Text>
               </View>
             </View>
             <View style={styles.scoreStatRow}>
               <Globe size={18} color={Colors.primary[600]} strokeWidth={2} />
               <View>
-                <Text style={styles.scoreStatValue}>#{myRank.toLocaleString()}</Text>
-                <Text style={styles.scoreStatLabel}>Global Rank</Text>
+                <Text style={styles.scoreStatValue}>—</Text>
+                <Text style={styles.scoreStatLabel}>Global Rank (coming soon)</Text>
               </View>
             </View>
           </View>
@@ -148,17 +141,23 @@ export default function HomeScreen() {
       <View style={styles.todayRow}>
         <View style={styles.todayStat}>
           <Clock size={16} color={Colors.neutral[500]} strokeWidth={2} />
-          <Text style={styles.todayStatValue}>1h 42m</Text>
+          <Text style={styles.todayStatValue} testID="home-studied-today">
+            {formatStudyTime(studiedTodaySec)}
+          </Text>
           <Text style={styles.todayStatLabel}>Studied Today</Text>
         </View>
         <View style={styles.todayStat}>
           <Brain size={16} color={Colors.neutral[500]} strokeWidth={2} />
-          <Text style={styles.todayStatValue}>86%</Text>
+          <Text style={styles.todayStatValue}>
+            {masteryToday === null ? '—' : `${masteryToday}%`}
+          </Text>
           <Text style={styles.todayStatLabel}>Mastery Today</Text>
         </View>
         <View style={styles.todayStat}>
           <Flame size={16} color={Colors.warning[500]} strokeWidth={2} />
-          <Text style={styles.todayStatValue}>{profile?.streak}</Text>
+          <Text style={styles.todayStatValue} testID="home-streak">
+            {profile.streak}
+          </Text>
           <Text style={styles.todayStatLabel}>Day Streak</Text>
         </View>
       </View>
@@ -173,7 +172,14 @@ export default function HomeScreen() {
       </TouchableOpacity>
 
       <View style={styles.sectionSpacing}>
-        <SectionHeader title="Recommended" subtitle="Based on your activity" />
+        <SectionHeader
+          title="Recommended"
+          subtitle={
+            recommendation
+              ? 'Your lowest-mastery area so far'
+              : 'Complete a session to get recommendations'
+          }
+        />
         <Card padding={Spacing.md}>
           <TouchableOpacity
             style={styles.recommendedRow}
@@ -183,21 +189,29 @@ export default function HomeScreen() {
             <View style={styles.recommendedLeft}>
               <View style={styles.subjectIcon}>
                 <Text style={styles.subjectIconText}>
-                  {recommendedSubject.charAt(0)}
+                  {(recommendation?.subjectName ?? 'S').charAt(0)}
                 </Text>
               </View>
               <View>
-                <Text style={styles.recommendedSubject}>{recommendedSubject}</Text>
-                <Text style={styles.recommendedTopic}>Electromagnetism</Text>
+                <Text style={styles.recommendedSubject}>
+                  {recommendation?.subjectName ?? 'Start any subject'}
+                </Text>
+                <Text style={styles.recommendedTopic}>
+                  {recommendation
+                    ? recommendation.topicName ?? 'General practice'
+                    : 'Study, then prove what you learned'}
+                </Text>
               </View>
             </View>
             <View style={styles.recommendedRight}>
-              <ProgressRing
-                value={recommendedMastery?.mastery_pct || 88}
-                max={100}
-                size={56}
-                color={Colors.accent[500]}
-              />
+              {recommendation ? (
+                <ProgressRing
+                  value={recommendation.masteryPct}
+                  max={100}
+                  size={56}
+                  color={Colors.accent[500]}
+                />
+              ) : null}
               <ChevronRight size={20} color={Colors.neutral[400]} strokeWidth={2} />
             </View>
           </TouchableOpacity>
@@ -207,20 +221,28 @@ export default function HomeScreen() {
       <View style={styles.sectionSpacing}>
         <SectionHeader title="Your Progress" subtitle="Subject mastery" />
         <Card padding={Spacing.md}>
-          {mastery.slice(0, 4).map((m) => {
-            const trend = m.mastery_pct >= 85 ? 'up' : m.mastery_pct >= 75 ? 'up' : 'flat';
-            return (
-              <View key={m.id} style={styles.masteryRow}>
-                <Text style={styles.masterySubject}>{m.subject_name}</Text>
-                <View style={styles.masteryRight}>
-                  <Text style={styles.masteryPct}>{Math.round(m.mastery_pct)}%</Text>
-                  <Text style={[styles.masteryTrend, trend === 'up' && styles.trendUp]}>
-                    {trend === 'up' ? '↑' : '→'}
-                  </Text>
-                </View>
+          {subjectMastery.length === 0 ? (
+            <Text style={styles.emptyText}>
+              No assessments yet. Your subject mastery appears after your first session.
+            </Text>
+          ) : null}
+          {subjectMastery.slice(0, 4).map((m) => (
+            <View key={m.subjectId} style={styles.masteryRow}>
+              <Text style={styles.masterySubject}>{m.subjectName}</Text>
+              <View style={styles.masteryRight}>
+                <Text style={styles.masteryPct}>{Math.round(m.masteryPct)}%</Text>
+                <Text
+                  style={[
+                    styles.masteryTrend,
+                    m.trend === 'up' && styles.trendUp,
+                    m.trend === 'down' && styles.trendDown,
+                  ]}
+                >
+                  {TREND_SYMBOL[m.trend]}
+                </Text>
               </View>
-            );
-          })}
+            </View>
+          ))}
         </Card>
       </View>
 
@@ -233,26 +255,23 @@ export default function HomeScreen() {
         <Card padding={Spacing.md} style={styles.opportunityCard}>
           <View style={styles.opportunityHeader}>
             <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-            <Text style={styles.opportunityType}>Full Scholarship</Text>
+            <Text style={styles.opportunityType}>Sample goal</Text>
           </View>
-          <Text style={styles.opportunityTitle}>{profile?.targetOpportunity}</Text>
-          <Text style={styles.opportunityProvider}>Example University</Text>
+          <Text style={styles.opportunityTitle}>
+            {profile.targetOpportunity || 'Set a target opportunity'}
+          </Text>
           <View style={styles.opportunityProgress}>
             <View style={styles.opportunityProgressRow}>
               <Text style={styles.opportunityScoreLabel}>Your Score</Text>
-              <Text style={styles.opportunityScoreValue}>
-                {(profile?.scholarScore || 0).toFixed(1)}
-              </Text>
+              <Text style={styles.opportunityScoreValue}>{profile.scholarScore.toFixed(1)}</Text>
             </View>
             <View style={styles.opportunityProgressRow}>
               <Text style={styles.opportunityScoreLabel}>Required</Text>
-              <Text style={styles.opportunityScoreValue}>
-                {profile?.targetRequiredScore}
-              </Text>
+              <Text style={styles.opportunityScoreValue}>{profile.targetRequiredScore}</Text>
             </View>
             <ProgressBar
-              value={profile?.scholarScore || 0}
-              max={profile?.targetRequiredScore || 88}
+              value={profile.scholarScore}
+              max={profile.targetRequiredScore}
               color={Colors.primary[500]}
               height={6}
               showValue
@@ -265,6 +284,7 @@ export default function HomeScreen() {
       <View style={styles.sectionSpacing}>
         <SectionHeader
           title="Top Scholars"
+          subtitle="Demo leaderboard — sample data"
           action="Leaderboard"
           onAction={() => router.push('/compete')}
         />
@@ -280,9 +300,7 @@ export default function HomeScreen() {
                   {countryCodeToEmoji(entry.country_code || '')} {entry.country}
                 </Text>
               </View>
-              <Text style={styles.leaderboardScore}>
-                {entry.scholar_score.toFixed(1)}
-              </Text>
+              <Text style={styles.leaderboardScore}>{Number(entry.scholar_score).toFixed(1)}</Text>
             </View>
           ))}
         </Card>
@@ -524,6 +542,15 @@ const styles = StyleSheet.create({
   },
   trendUp: {
     color: Colors.success[500],
+  },
+  trendDown: {
+    color: Colors.error[500],
+  },
+  emptyText: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.neutral[500],
+    paddingVertical: Spacing.sm,
   },
   opportunityCard: {
     borderWidth: 1,

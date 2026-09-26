@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import {
   StyleSheet,
   View,
@@ -27,8 +27,11 @@ import {
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
-import { STUDY_MODES } from '@/lib/scoring';
-import { Card, SectionHeader, Badge } from '@/components/ui';
+import { useAsyncData } from '@/lib/useAsyncData';
+import { CUSTOM_DURATION_OPTIONS, STUDY_MODES } from '@/lib/scoring';
+import { hasQuestionsForSubject } from '@/lib/questionBank';
+import { sessionConfigToParams } from '@/lib/activeSession';
+import { Card, SectionHeader, Badge, ErrorState } from '@/components/ui';
 import type { Subject, Topic, StudyMode } from '@/lib/types';
 
 const ICON_MAP: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
@@ -45,43 +48,37 @@ const ICON_MAP: Record<string, React.ComponentType<{ size?: number; color?: stri
 export default function StudyScreen() {
   const router = useRouter();
   const data = useStudentData();
-  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const subjectsQuery = useAsyncData(data.getSubjects, 5 * 60_000);
+  const subjects = subjectsQuery.data ?? [];
   const [selectedSubject, setSelectedSubject] = useState<Subject | null>(null);
   const [topics, setTopics] = useState<Topic[]>([]);
+  const [topicsError, setTopicsError] = useState<string | null>(null);
   const [selectedTopic, setSelectedTopic] = useState<Topic | null>(null);
   const [selectedMode, setSelectedMode] = useState<StudyMode>('pomodoro');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadSubjects = useCallback(async () => {
-    const subs = await data.getSubjects();
-    setSubjects(subs);
-    setLoading(false);
-  }, [data]);
-
-  useEffect(() => {
-    loadSubjects();
-  }, [loadSubjects]);
+  const [customMinutes, setCustomMinutes] = useState(30);
 
   const loadTopics = useCallback(
     async (subject: Subject) => {
-      const t = await data.getTopics(subject.id);
-      setTopics(t);
+      setTopicsError(null);
+      try {
+        setTopics(await data.getTopics(subject.id));
+      } catch (e) {
+        setTopics([]);
+        setTopicsError(e instanceof Error ? e.message : String(e));
+      }
     },
     [data],
   );
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadSubjects();
-    setRefreshing(false);
-  }, [loadSubjects]);
-
   const handleSubjectSelect = (subject: Subject) => {
+    if (!hasQuestionsForSubject(subject.name)) return;
     setSelectedSubject(subject);
     setSelectedTopic(null);
     loadTopics(subject);
   };
+
+  const modeConfig = STUDY_MODES.find((m) => m.id === selectedMode)!;
+  const plannedMinutes = selectedMode === 'custom' ? customMinutes : modeConfig.studyMin;
 
   const handleBack = () => {
     if (selectedTopic) {
@@ -94,23 +91,33 @@ export default function StudyScreen() {
 
   const handleStart = () => {
     if (!selectedSubject) return;
-    const mode = STUDY_MODES.find((m) => m.id === selectedMode)!;
-    const params = new URLSearchParams({
-      subjectId: selectedSubject.id,
-      subjectName: selectedSubject.name,
-      topicId: selectedTopic?.id || '',
-      topicName: selectedTopic?.name || '',
-      mode: selectedMode,
-      duration: String(mode.studyMin),
-      color: selectedSubject.color,
-    });
+    const params = new URLSearchParams(
+      sessionConfigToParams({
+        subjectId: selectedSubject.id,
+        subjectName: selectedSubject.name,
+        topicId: selectedTopic?.id ?? null,
+        topicName: selectedTopic?.name ?? null,
+        mode: selectedMode,
+        plannedStudyMin: plannedMinutes,
+        breakMin: modeConfig.breakMin,
+        color: selectedSubject.color,
+      }),
+    );
     router.push(`/session?${params.toString()}`);
   };
 
-  if (loading) {
+  if (subjectsQuery.loading) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.loadingText}>Loading...</Text>
+      </View>
+    );
+  }
+
+  if (subjectsQuery.error && !subjectsQuery.data) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState message={subjectsQuery.error.message} onRetry={subjectsQuery.reload} />
       </View>
     );
   }
@@ -119,7 +126,7 @@ export default function StudyScreen() {
     <View style={styles.container}>
       <View style={styles.header}>
         {selectedSubject ? (
-          <TouchableOpacity style={styles.backButton} onPress={handleBack}>
+          <TouchableOpacity style={styles.backButton} onPress={handleBack} accessibilityLabel="Back">
             <ChevronLeft size={22} color={Colors.neutral[700]} strokeWidth={2} />
           </TouchableOpacity>
         ) : (
@@ -135,8 +142,13 @@ export default function StudyScreen() {
         style={styles.scrollView}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+        refreshControl={
+          <RefreshControl refreshing={subjectsQuery.refreshing} onRefresh={subjectsQuery.refresh} />
+        }
       >
+        {subjectsQuery.error ? (
+          <ErrorState compact message={subjectsQuery.error.message} onRetry={subjectsQuery.reload} />
+        ) : null}
         {!selectedSubject && (
           <>
             <Text style={styles.sectionDescription}>
@@ -145,11 +157,13 @@ export default function StudyScreen() {
             <View style={styles.subjectGrid}>
               {subjects.map((subject) => {
                 const Icon = ICON_MAP[subject.icon] || BookOpen;
+                const assessable = hasQuestionsForSubject(subject.name);
                 return (
                   <TouchableOpacity
                     key={subject.id}
-                    style={styles.subjectCard}
+                    style={[styles.subjectCard, !assessable && styles.subjectCardDisabled]}
                     onPress={() => handleSubjectSelect(subject)}
+                    disabled={!assessable}
                     activeOpacity={0.7}
                   >
                     <View
@@ -161,9 +175,17 @@ export default function StudyScreen() {
                       <Icon size={28} color={subject.color} strokeWidth={2} />
                     </View>
                     <Text style={styles.subjectName}>{subject.name}</Text>
-                    <View style={styles.subjectArrow}>
-                      <ChevronRight size={16} color={Colors.neutral[400]} strokeWidth={2} />
-                    </View>
+                    {assessable ? (
+                      <View style={styles.subjectArrow}>
+                        <ChevronRight size={16} color={Colors.neutral[400]} strokeWidth={2} />
+                      </View>
+                    ) : (
+                      <Badge
+                        label="NO ASSESSMENT YET"
+                        backgroundColor={Colors.neutral[100]}
+                        color={Colors.neutral[500]}
+                      />
+                    )}
                   </TouchableOpacity>
                 );
               })}
@@ -176,6 +198,13 @@ export default function StudyScreen() {
             <Text style={styles.sectionDescription}>
               Select a topic within {selectedSubject.name}
             </Text>
+            {topicsError ? (
+              <ErrorState
+                compact
+                message={topicsError}
+                onRetry={() => selectedSubject && loadTopics(selectedSubject)}
+              />
+            ) : null}
             <View style={styles.topicList}>
               {topics.map((topic) => (
                 <TouchableOpacity
@@ -186,12 +215,12 @@ export default function StudyScreen() {
                 >
                   <View style={styles.topicInfo}>
                     <Text style={styles.topicName}>{topic.name}</Text>
-                    {topic.description && (
+                    {topic.description ? (
                       <Text style={styles.topicDescription}>{topic.description}</Text>
-                    )}
+                    ) : null}
                     <View style={styles.topicMeta}>
                       <Badge
-                        label={['Intro', 'Basic', 'Intermediate', 'Advanced', 'Expert'][topic.difficulty] || 'Basic'}
+                        label={difficultyLabel(topic.difficulty)}
                         backgroundColor={difficultyColor(topic.difficulty, true)}
                         color={difficultyColor(topic.difficulty)}
                       />
@@ -228,12 +257,40 @@ export default function StudyScreen() {
                       </View>
                       <View style={styles.modeInfo}>
                         <Text style={styles.modeLabel}>{mode.label}</Text>
-                        <Text style={styles.modeDescription}>{mode.description}</Text>
+                        <Text style={styles.modeDescription}>
+                          {mode.id === 'custom' && isSelected
+                            ? `${customMinutes} min continuous study`
+                            : mode.description}
+                        </Text>
                       </View>
                     </TouchableOpacity>
                   );
                 })}
               </View>
+              {selectedMode === 'custom' ? (
+                <View style={styles.customDurations}>
+                  {CUSTOM_DURATION_OPTIONS.map((minutes) => (
+                    <TouchableOpacity
+                      key={minutes}
+                      style={[
+                        styles.durationChip,
+                        customMinutes === minutes && styles.durationChipSelected,
+                      ]}
+                      onPress={() => setCustomMinutes(minutes)}
+                      activeOpacity={0.7}
+                    >
+                      <Text
+                        style={[
+                          styles.durationChipText,
+                          customMinutes === minutes && styles.durationChipTextSelected,
+                        ]}
+                      >
+                        {minutes} min
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              ) : null}
             </View>
           </>
         )}
@@ -254,22 +311,20 @@ export default function StudyScreen() {
                 <View style={styles.confirmDivider} />
                 <View style={styles.confirmRow}>
                   <Text style={styles.confirmLabel}>Mode</Text>
-                  <Text style={styles.confirmValue}>
-                    {STUDY_MODES.find((m) => m.id === selectedMode)?.label}
-                  </Text>
+                  <Text style={styles.confirmValue}>{modeConfig.label}</Text>
                 </View>
                 <View style={styles.confirmDivider} />
                 <View style={styles.confirmRow}>
                   <Text style={styles.confirmLabel}>Duration</Text>
                   <Text style={styles.confirmValue}>
-                    {STUDY_MODES.find((m) => m.id === selectedMode)?.studyMin} min
+                    {plannedMinutes} min{modeConfig.breakMin > 0 ? ` + ${modeConfig.breakMin} min break` : ''}
                   </Text>
                 </View>
                 <View style={styles.confirmDivider} />
                 <View style={styles.confirmRow}>
                   <Text style={styles.confirmLabel}>Difficulty</Text>
                   <Text style={styles.confirmValue}>
-                    {['Intro', 'Basic', 'Intermediate', 'Advanced', 'Expert'][selectedTopic.difficulty] || 'Basic'}
+                    {difficultyLabel(selectedTopic.difficulty)}
                   </Text>
                 </View>
               </Card>
@@ -277,7 +332,7 @@ export default function StudyScreen() {
               <View style={styles.focusNote}>
                 <Text style={styles.focusNoteTitle}>Focus Mode Active</Text>
                 <Text style={styles.focusNoteText}>
-                  You'll need to prove what you learned to end the session early. Don't just count the hours — prove what you learned.
+                  A short assessment follows every session. To end early, you'll need to prove what you learned. Don't just count the hours — prove what you learned.
                 </Text>
               </View>
             </View>
@@ -304,6 +359,12 @@ export default function StudyScreen() {
       )}
     </View>
   );
+}
+
+const DIFFICULTY_LABELS = ['Intro', 'Basic', 'Intermediate', 'Advanced', 'Expert'];
+
+function difficultyLabel(difficulty: number): string {
+  return DIFFICULTY_LABELS[difficulty] ?? 'Basic';
 }
 
 function difficultyColor(difficulty: number, bg: boolean = false): string {
@@ -397,6 +458,35 @@ const styles = StyleSheet.create({
   },
   subjectArrow: {
     padding: 4,
+  },
+  subjectCardDisabled: {
+    opacity: 0.55,
+  },
+  customDurations: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.sm,
+    marginTop: Spacing.sm,
+  },
+  durationChip: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: Radius.full,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    backgroundColor: Colors.neutral[0],
+  },
+  durationChipSelected: {
+    borderColor: '#10b981',
+    backgroundColor: '#ecfdf5',
+  },
+  durationChipText: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 13,
+    color: Colors.neutral[600],
+  },
+  durationChipTextSelected: {
+    color: '#047857',
   },
   topicList: {
     gap: Spacing.sm,

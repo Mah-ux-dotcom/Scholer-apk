@@ -1,147 +1,173 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
-import {
-  StyleSheet,
-  View,
-  Text,
-  TouchableOpacity,
-  Platform,
-  Modal,
-  Alert,
-  ScrollView,
-} from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import {
-  X,
-  Pause,
-  Play,
-  Brain,
-  Shield,
-  CheckCircle2,
-  AlertTriangle,
-} from 'lucide-react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { StyleSheet, View, Text, TouchableOpacity, Platform, Modal } from 'react-native';
+import { useRouter, useLocalSearchParams, useNavigation } from 'expo-router';
+import { X, Pause, Play, Brain, Shield, CheckCircle2, Coffee } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
-import { formatTimer } from '@/lib/scoring';
-import { getFocusQuestions } from '@/lib/questionBank';
-import { useStudentData } from '@/lib/useStudentData';
-import type { QuizQuestion } from '@/lib/types';
+import {
+  CHECK_IN_INTERVAL_SEC,
+  expectedCheckIns,
+  formatTimer,
+  getStudyModeLabel,
+} from '@/lib/scoring';
+import {
+  getPendingSession,
+  parseSessionConfig,
+  setPendingSession,
+  type SessionConfig,
+  type SessionDraft,
+} from '@/lib/activeSession';
+import {
+  breakElapsedMs,
+  createTimer,
+  restoreTimer,
+  studyElapsedMs,
+  suspendTimer,
+} from '@/lib/studyTimer';
+import { useStudyTimer } from '@/lib/useStudyTimer';
 
 export default function SessionScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{
-    subjectId: string;
-    subjectName: string;
-    topicId: string;
-    topicName: string;
-    mode: string;
-    duration: string;
-    color: string;
-  }>();
+  const params = useLocalSearchParams<Record<string, string>>();
+  const [setup] = useState(() => {
+    const config = parseSessionConfig(params);
+    const pending = getPendingSession();
+    const resumeDraft =
+      params.resume === '1' &&
+      pending &&
+      pending.exit === 'prove_it' &&
+      config &&
+      pending.config.subjectId === config.subjectId
+        ? pending
+        : null;
+    return { config, resumeDraft };
+  });
 
-  const data = useStudentData();
-  const totalSeconds = (parseInt(params.duration || '25', 10)) * 60;
-  const sessionColor = params.color || Colors.primary[500];
+  if (!setup.config) {
+    return (
+      <View style={[styles.container, styles.invalidContainer]}>
+        <Text style={styles.invalidTitle}>This study session could not be started.</Text>
+        <TouchableOpacity style={styles.continueButton} onPress={() => router.replace('/study')}>
+          <Text style={styles.continueButtonText}>CHOOSE A SUBJECT</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
 
-  const [remaining, setRemaining] = useState(totalSeconds);
-  const [isPaused, setIsPaused] = useState(false);
+  return <ActiveSession config={setup.config} resumeDraft={setup.resumeDraft} />;
+}
+
+function ActiveSession({
+  config,
+  resumeDraft,
+}: {
+  config: SessionConfig;
+  resumeDraft: SessionDraft | null;
+}) {
+  const router = useRouter();
+  const navigation = useNavigation();
+  const sessionColor = config.color || Colors.primary[500];
+
+  const timer = useStudyTimer(() =>
+    resumeDraft
+      ? restoreTimer(resumeDraft.timer, Date.now())
+      : createTimer(config.plannedStudyMin * 60_000, config.breakMin * 60_000, Date.now()),
+  );
+  const { state, now } = timer;
+
+  const [exitAttempts, setExitAttempts] = useState(resumeDraft?.exitAttempts ?? 0);
+  const [checkIns, setCheckIns] = useState(resumeDraft?.checkIns ?? 0);
+  const [lastCheckInAt, setLastCheckInAt] = useState<number | null>(
+    resumeDraft?.lastCheckInAt ?? null,
+  );
   const [showExitModal, setShowExitModal] = useState(false);
-  const [showFocusQuiz, setShowFocusQuiz] = useState(false);
-  const [focusQuestions, setFocusQuestions] = useState<QuizQuestion[]>([]);
-  const [focusAnswers, setFocusAnswers] = useState<number[]>([]);
-  const [interactionCount, setInteractionCount] = useState(0);
-  const [prematureExits, setPrematureExits] = useState(0);
-  const [focusPassed, setFocusPassed] = useState(false);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  useEffect(() => {
-    if (isPaused || showExitModal || showFocusQuiz) return;
+  // Set once the session hands over to the assessment; guarantees a single hand-over.
+  const finishedRef = useRef(false);
 
-    intervalRef.current = setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          if (intervalRef.current) clearInterval(intervalRef.current);
-          handleComplete();
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-
-    return () => {
-      if (intervalRef.current) clearInterval(intervalRef.current);
-    };
-  }, [isPaused, showExitModal, showFocusQuiz]);
-
-  const handleInteraction = useCallback(() => {
-    setInteractionCount((c) => c + 1);
-  }, []);
-
-  const handleExitAttempt = useCallback(() => {
-    setShowExitModal(true);
-    setPrematureExits((e) => e + 1);
-  }, []);
-
-  const handleProveIt = useCallback(() => {
-    const qs = getFocusQuestions(params.subjectName || 'Mathematics', 3);
-    setFocusQuestions(qs);
-    setFocusAnswers(new Array(qs.length).fill(-1));
-    setShowExitModal(false);
-    setShowFocusQuiz(true);
-  }, [params.subjectName]);
-
-  const handleFocusAnswer = useCallback(
-    (qIndex: number, optionIndex: number) => {
-      setFocusAnswers((prev) => {
-        const next = [...prev];
-        next[qIndex] = optionIndex;
-        return next;
-      });
-      handleInteraction();
-
-      const allAnswered = focusAnswers.every((a) => a >= 0) || qIndex === focusQuestions.length - 1;
-      if (allAnswered || (qIndex === focusQuestions.length - 1 && optionIndex >= 0)) {
-        setTimeout(() => {
-          const correct = focusQuestions.filter(
-            (q, i) => (i === qIndex ? optionIndex : focusAnswers[i]) === q.correctIndex,
-          ).length;
-          if (correct >= Math.ceil(focusQuestions.length / 2)) {
-            setFocusPassed(true);
-            setShowFocusQuiz(false);
-            router.back();
-          } else {
-            setShowFocusQuiz(false);
-            setShowExitModal(true);
-          }
-        }, 300);
-      }
+  const goToAssessment = useCallback(
+    (draft: SessionDraft) => {
+      setPendingSession(draft);
+      router.replace('/assessment');
     },
-    [focusQuestions, focusAnswers, router],
+    [router],
   );
 
-  const handleComplete = useCallback(async () => {
-    const actualDuration = totalSeconds - remaining;
-    router.replace({
-      pathname: '/assessment',
-      params: {
-        subjectId: params.subjectId,
-        subjectName: params.subjectName,
-        topicId: params.topicId,
-        topicName: params.topicName,
-        mode: params.mode,
-        duration: params.duration,
-        actualDuration: String(actualDuration),
-        interactionCount: String(interactionCount),
-        prematureExits: String(prematureExits),
-        color: params.color,
-      },
+  // Session completion logic, kept separate from timer state updates:
+  // runs exactly once when the timer reaches COMPLETED.
+  useEffect(() => {
+    if (state.phase !== 'completed' || finishedRef.current) return;
+    finishedRef.current = true;
+    setShowExitModal(false);
+    goToAssessment({
+      config,
+      exit: 'completed',
+      timer: state,
+      exitAttempts,
+      checkIns,
+      lastCheckInAt,
     });
-  }, [totalSeconds, remaining, interactionCount, prematureExits, params, router]);
+  }, [state, config, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
+
+  const handleExitAttempt = useCallback(() => {
+    if (finishedRef.current) return;
+    if (state.phase === 'break') {
+      // Study time is already complete; leaving the break just starts the assessment.
+      timer.skipBreak();
+      return;
+    }
+    setExitAttempts((n) => n + 1);
+    setShowExitModal(true);
+  }, [state.phase, timer]);
+
+  // Hardware back / swipe-back also goes through the exit prompt.
+  useEffect(() => {
+    return navigation.addListener('beforeRemove', (e) => {
+      if (finishedRef.current) return;
+      e.preventDefault();
+      handleExitAttempt();
+    });
+  }, [navigation, handleExitAttempt]);
 
   const handleContinue = useCallback(() => {
     setShowExitModal(false);
-    setIsPaused(false);
   }, []);
 
-  const progress = 1 - remaining / totalSeconds;
+  const handleProveIt = useCallback(() => {
+    if (finishedRef.current) return;
+    finishedRef.current = true;
+    const snapshot = suspendTimer(state, Date.now());
+    timer.setState(snapshot);
+    setShowExitModal(false);
+    goToAssessment({
+      config,
+      exit: snapshot.phase === 'completed' ? 'completed' : 'prove_it',
+      timer: snapshot,
+      exitAttempts,
+      checkIns,
+      lastCheckInAt,
+    });
+  }, [state, timer, config, exitAttempts, checkIns, lastCheckInAt, goToAssessment]);
+
+  const checkInReadyAt =
+    lastCheckInAt === null ? 0 : lastCheckInAt + CHECK_IN_INTERVAL_SEC * 1000;
+  const canCheckIn = state.phase === 'studying' && now >= checkInReadyAt;
+
+  const handleCheckIn = useCallback(() => {
+    if (!canCheckIn) return;
+    setCheckIns((n) => n + 1);
+    setLastCheckInAt(Date.now());
+  }, [canCheckIn]);
+
+  const isBreak = state.phase === 'break';
+  const isPaused = state.phase === 'paused';
+  const studiedMs = studyElapsedMs(state, now);
+  const remainingSec = isBreak
+    ? (state.plannedBreakMs - breakElapsedMs(state, now)) / 1000
+    : (state.plannedStudyMs - studiedMs) / 1000;
+  const progress = isBreak
+    ? breakElapsedMs(state, now) / Math.max(1, state.plannedBreakMs)
+    : studiedMs / state.plannedStudyMs;
+  const ringColor = isBreak ? Colors.success[500] : sessionColor;
 
   return (
     <View style={[styles.container, { backgroundColor: Colors.neutral[950] }]}>
@@ -150,18 +176,23 @@ export default function SessionScreen() {
           style={styles.exitButton}
           onPress={handleExitAttempt}
           hitSlop={{ top: 12, bottom: 12, left: 12, right: 12 }}
+          accessibilityLabel="Leave session"
         >
           <X size={24} color={Colors.neutral[400]} strokeWidth={2} />
         </TouchableOpacity>
         <View style={styles.sessionInfo}>
-          <Text style={styles.sessionSubject}>{params.subjectName}</Text>
-          {params.topicName ? (
-            <Text style={styles.sessionTopic}>{params.topicName}</Text>
-          ) : null}
+          <Text style={styles.sessionSubject}>{config.subjectName}</Text>
+          {config.topicName ? <Text style={styles.sessionTopic}>{config.topicName}</Text> : null}
         </View>
         <View style={styles.focusBadge}>
-          <Shield size={14} color={Colors.accent[400]} strokeWidth={2} />
-          <Text style={styles.focusBadgeText}>FOCUS</Text>
+          {isBreak ? (
+            <Coffee size={14} color={Colors.success[400]} strokeWidth={2} />
+          ) : (
+            <Shield size={14} color={Colors.accent[400]} strokeWidth={2} />
+          )}
+          <Text style={[styles.focusBadgeText, isBreak && { color: Colors.success[400] }]}>
+            {isBreak ? 'BREAK' : 'FOCUS'}
+          </Text>
         </View>
       </View>
 
@@ -172,81 +203,104 @@ export default function SessionScreen() {
             style={[
               styles.progressRingFill,
               {
-                borderColor: sessionColor,
-                borderTopColor: sessionColor,
-                borderRightColor: progress > 0.25 ? sessionColor : 'transparent',
-                borderBottomColor: progress > 0.5 ? sessionColor : 'transparent',
-                borderLeftColor: progress > 0.75 ? sessionColor : 'transparent',
+                borderColor: ringColor,
+                borderTopColor: ringColor,
+                borderRightColor: progress > 0.25 ? ringColor : 'transparent',
+                borderBottomColor: progress > 0.5 ? ringColor : 'transparent',
+                borderLeftColor: progress > 0.75 ? ringColor : 'transparent',
               },
             ]}
           />
           <View style={styles.timerContent}>
-            <Text style={styles.timerText}>{formatTimer(remaining)}</Text>
+            <Text style={styles.timerText} testID="session-timer">
+              {formatTimer(remainingSec)}
+            </Text>
             <Text style={styles.timerLabel}>
-              {isPaused ? 'PAUSED' : 'FOCUS MODE ACTIVE'}
+              {isBreak ? 'BREAK' : isPaused ? 'PAUSED' : 'FOCUS MODE ACTIVE'}
             </Text>
           </View>
         </View>
 
-        <TouchableOpacity
-          style={styles.pauseButton}
-          onPress={() => {
-            setIsPaused(!isPaused);
-            handleInteraction();
-          }}
-        >
-          {isPaused ? (
-            <Play size={20} color={Colors.neutral[300]} strokeWidth={2} />
-          ) : (
-            <Pause size={20} color={Colors.neutral[300]} strokeWidth={2} />
-          )}
-          <Text style={styles.pauseButtonText}>
-            {isPaused ? 'Resume' : 'Pause'}
-          </Text>
-        </TouchableOpacity>
+        {isBreak ? (
+          <TouchableOpacity style={styles.pauseButton} onPress={timer.skipBreak}>
+            <CheckCircle2 size={20} color={Colors.neutral[300]} strokeWidth={2} />
+            <Text style={styles.pauseButtonText}>Skip break — start assessment</Text>
+          </TouchableOpacity>
+        ) : (
+          <TouchableOpacity
+            style={styles.pauseButton}
+            onPress={isPaused ? timer.resume : timer.pause}
+          >
+            {isPaused ? (
+              <Play size={20} color={Colors.neutral[300]} strokeWidth={2} />
+            ) : (
+              <Pause size={20} color={Colors.neutral[300]} strokeWidth={2} />
+            )}
+            <Text style={styles.pauseButtonText}>{isPaused ? 'Resume' : 'Pause'}</Text>
+          </TouchableOpacity>
+        )}
       </View>
 
       <View style={styles.engagementSection}>
-        <Text style={styles.engagementTitle}>Study Material</Text>
+        <Text style={styles.engagementTitle}>{isBreak ? 'Break' : 'Study Material'}</Text>
         <View style={styles.materialCard}>
-          <View style={styles.materialHeader}>
-            <Brain size={20} color={sessionColor} strokeWidth={2} />
-            <Text style={styles.materialTitle}>
-              {params.topicName || params.subjectName} — Key Concepts
-            </Text>
-          </View>
-          <Text style={styles.materialText}>
-            Review the core principles and formulas for this topic. Take notes, work through examples,
-            and engage actively with the material. Your interaction counts toward your Focus Score.
-          </Text>
-          <TouchableOpacity
-            style={styles.engagementButton}
-            onPress={handleInteraction}
-            activeOpacity={0.7}
-          >
-            <CheckCircle2 size={16} color={Colors.neutral[300]} strokeWidth={2} />
-            <Text style={styles.engagementButtonText}>Mark as Reviewed</Text>
-          </TouchableOpacity>
-          <Text style={styles.interactionCount}>
-            Interactions: {interactionCount}
-          </Text>
+          {isBreak ? (
+            <>
+              <View style={styles.materialHeader}>
+                <Coffee size={20} color={Colors.success[500]} strokeWidth={2} />
+                <Text style={styles.materialTitle}>Study time complete</Text>
+              </View>
+              <Text style={styles.materialText}>
+                Take a short break. Your assessment starts when the break ends, or skip ahead
+                whenever you're ready.
+              </Text>
+            </>
+          ) : (
+            <>
+              <View style={styles.materialHeader}>
+                <Brain size={20} color={sessionColor} strokeWidth={2} />
+                <Text style={styles.materialTitle}>
+                  {config.topicName || config.subjectName} — Key Concepts
+                </Text>
+              </View>
+              <Text style={styles.materialText}>
+                Review the core principles and formulas for this topic. Take notes, work through
+                examples, and engage actively with the material. Check in as you complete each
+                part — check-ins count toward your Focus Score.
+              </Text>
+              <TouchableOpacity
+                style={[styles.engagementButton, !canCheckIn && styles.engagementButtonDisabled]}
+                onPress={handleCheckIn}
+                disabled={!canCheckIn}
+                activeOpacity={0.7}
+              >
+                <CheckCircle2 size={16} color={Colors.neutral[300]} strokeWidth={2} />
+                <Text style={styles.engagementButtonText}>
+                  {canCheckIn || isPaused
+                    ? 'Mark as Reviewed'
+                    : `Next check-in in ${formatTimer((checkInReadyAt - now) / 1000)}`}
+                </Text>
+              </TouchableOpacity>
+              <Text style={styles.interactionCount}>
+                Check-ins: {checkIns} / {expectedCheckIns(config.plannedStudyMin * 60)}
+              </Text>
+            </>
+          )}
         </View>
       </View>
 
       <View style={styles.sessionMeta}>
         <View style={styles.metaItem}>
           <Text style={styles.metaLabel}>Mode</Text>
-          <Text style={styles.metaValue}>{params.mode}</Text>
+          <Text style={styles.metaValue}>{getStudyModeLabel(config.mode)}</Text>
         </View>
         <View style={styles.metaItem}>
-          <Text style={styles.metaLabel}>Elapsed</Text>
-          <Text style={styles.metaValue}>
-            {formatTimer(totalSeconds - remaining)}
-          </Text>
+          <Text style={styles.metaLabel}>Studied</Text>
+          <Text style={styles.metaValue}>{formatTimer(studiedMs / 1000)}</Text>
         </View>
         <View style={styles.metaItem}>
-          <Text style={styles.metaLabel}>Remaining</Text>
-          <Text style={styles.metaValue}>{formatTimer(remaining)}</Text>
+          <Text style={styles.metaLabel}>Planned</Text>
+          <Text style={styles.metaValue}>{config.plannedStudyMin} min</Text>
         </View>
       </View>
 
@@ -254,7 +308,7 @@ export default function SessionScreen() {
         visible={showExitModal}
         transparent
         animationType="fade"
-        onRequestClose={() => setShowExitModal(false)}
+        onRequestClose={handleContinue}
       >
         <View style={styles.modalOverlay}>
           <View style={styles.modalCard}>
@@ -263,7 +317,8 @@ export default function SessionScreen() {
             </View>
             <Text style={styles.modalTitle}>You're in a Focus Session</Text>
             <Text style={styles.modalMessage}>
-              Don't break your streak. Knowledge is the price of distraction.
+              Don't break your streak. To end early, prove what you've learned with the session
+              assessment.
             </Text>
             <View style={styles.modalButtons}>
               <TouchableOpacity
@@ -281,60 +336,6 @@ export default function SessionScreen() {
                 <Text style={styles.proveItButtonText}>PROVE IT</Text>
               </TouchableOpacity>
             </View>
-          </View>
-        </View>
-      </Modal>
-
-      <Modal
-        visible={showFocusQuiz}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowFocusQuiz(false)}
-      >
-        <View style={styles.quizOverlay}>
-          <View style={styles.quizCard}>
-            <View style={styles.quizHeader}>
-              <AlertTriangle size={24} color={Colors.warning[500]} strokeWidth={2} />
-              <Text style={styles.quizTitle}>Prove What You Know</Text>
-            </View>
-            <Text style={styles.quizSubtitle}>
-              Answer these questions to end your session early
-            </Text>
-            <ScrollView style={styles.quizScroll} showsVerticalScrollIndicator={false}>
-              {focusQuestions.map((q, qi) => (
-                <View key={qi} style={styles.focusQuestionBlock}>
-                  <Text style={styles.focusQuestionText}>{q.question}</Text>
-                  {q.options.map((opt, oi) => (
-                    <TouchableOpacity
-                      key={oi}
-                      style={[
-                        styles.focusOption,
-                        focusAnswers[qi] === oi && styles.focusOptionSelected,
-                      ]}
-                      onPress={() => handleFocusAnswer(qi, oi)}
-                    >
-                      <Text
-                        style={[
-                          styles.focusOptionText,
-                          focusAnswers[qi] === oi && styles.focusOptionTextSelected,
-                        ]}
-                      >
-                        {opt}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-              ))}
-            </ScrollView>
-            <TouchableOpacity
-              style={styles.quizCancelButton}
-              onPress={() => {
-                setShowFocusQuiz(false);
-                setShowExitModal(true);
-              }}
-            >
-              <Text style={styles.quizCancelText}>Go Back to Studying</Text>
-            </TouchableOpacity>
           </View>
         </View>
       </Modal>
@@ -598,79 +599,20 @@ const styles = StyleSheet.create({
     color: Colors.neutral[700],
     letterSpacing: 0.5,
   },
-  quizOverlay: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.85)',
+  invalidContainer: {
     justifyContent: 'center',
     alignItems: 'center',
-    padding: Spacing.md,
-  },
-  quizCard: {
-    backgroundColor: Colors.neutral[0],
-    borderRadius: Radius.xl,
     padding: Spacing.lg,
-    width: '100%',
-    maxWidth: 380,
-    maxHeight: '85%',
+    gap: Spacing.md,
+    backgroundColor: Colors.neutral[950],
   },
-  quizHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    marginBottom: 6,
-  },
-  quizTitle: {
-    fontFamily: Typography.fontFamilyBold,
-    fontSize: 18,
-    color: Colors.neutral[900],
-  },
-  quizSubtitle: {
-    fontFamily: Typography.fontFamilyRegular,
-    fontSize: 13,
-    color: Colors.neutral[500],
-    marginBottom: Spacing.md,
-  },
-  quizScroll: {
-    maxHeight: 300,
-  },
-  focusQuestionBlock: {
-    marginBottom: Spacing.md,
-  },
-  focusQuestionText: {
+  invalidTitle: {
     fontFamily: Typography.fontFamilySemiBold,
-    fontSize: 14,
-    color: Colors.neutral[900],
-    marginBottom: 8,
+    fontSize: 16,
+    color: Colors.neutral[200],
+    textAlign: 'center',
   },
-  focusOption: {
-    paddingVertical: 10,
-    paddingHorizontal: Spacing.md,
-    borderRadius: Radius.md,
-    backgroundColor: Colors.neutral[50],
-    marginBottom: 6,
-    borderWidth: 1,
-    borderColor: Colors.neutral[200],
-  },
-  focusOptionSelected: {
-    backgroundColor: Colors.primary[50],
-    borderColor: Colors.primary[500],
-  },
-  focusOptionText: {
-    fontFamily: Typography.fontFamilyMedium,
-    fontSize: 13,
-    color: Colors.neutral[700],
-  },
-  focusOptionTextSelected: {
-    color: Colors.primary[700],
-  },
-  quizCancelButton: {
-    alignItems: 'center',
-    paddingVertical: Spacing.sm,
-    marginTop: Spacing.sm,
-  },
-  quizCancelText: {
-    fontFamily: Typography.fontFamilyMedium,
-    fontSize: 13,
-    color: Colors.neutral[400],
+  engagementButtonDisabled: {
+    opacity: 0.5,
   },
 });

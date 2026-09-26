@@ -1,12 +1,4 @@
-import { useState } from 'react';
-import {
-  StyleSheet,
-  View,
-  Text,
-  ScrollView,
-  TouchableOpacity,
-  Platform,
-} from 'react-native';
+import { StyleSheet, View, Text, ScrollView, TouchableOpacity, Platform } from 'react-native';
 import { useRouter, useLocalSearchParams } from 'expo-router';
 import {
   Trophy,
@@ -16,48 +8,66 @@ import {
   Target,
   Sparkles,
   ChevronRight,
-  ArrowUpRight,
-  ArrowDownRight,
-  Minus,
+  Flame,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { ScoreRing } from '@/components/ScoreRing';
-import { Card, ProgressBar, Badge } from '@/components/ui';
+import { Card, ProgressBar, Badge, ErrorState } from '@/components/ui';
+import { useStudentData } from '@/lib/useStudentData';
+import { useAsyncData } from '@/lib/useAsyncData';
+import { getQuestionById } from '@/lib/questionBank';
+import { formatStudyTime } from '@/lib/scoring';
 
 export default function ResultsScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{
-    subjectName: string;
-    topicName: string;
-    duration: string;
-    focus: string;
-    mastery: string;
-    score: string;
-    accuracy: string;
-    correct: string;
-    total: string;
-    retention: string;
-    oldScore: string;
-    newScore: string;
-    oldRank: string;
-    newRank: string;
-    color: string;
-  }>();
+  const { sessionId } = useLocalSearchParams<{ sessionId: string }>();
+  const data = useStudentData();
+  const result = useAsyncData(
+    async () => {
+      if (!sessionId) throw new Error('No session was specified');
+      const [session, answers] = await Promise.all([
+        data.getSession(sessionId),
+        data.getSessionAnswers(sessionId),
+      ]);
+      return { session, answers };
+    },
+    Number.POSITIVE_INFINITY,
+  );
 
-  const sessionColor = params.color || Colors.primary[500];
-  const score = parseFloat(params.score || '0');
-  const focus = parseFloat(params.focus || '0');
-  const mastery = parseFloat(params.mastery || '0');
-  const accuracy = parseInt(params.accuracy || '0', 10);
-  const correct = parseInt(params.correct || '0', 10);
-  const total = parseInt(params.total || '0', 10);
-  const oldScore = parseFloat(params.oldScore || '0');
-  const newScore = parseFloat(params.newScore || '0');
-  const oldRank = parseInt(params.oldRank || '0', 10);
-  const newRank = parseInt(params.newRank || '0', 10);
+  const goHome = () => router.dismissTo('/');
 
-  const scoreDelta = newScore - oldScore;
-  const rankDelta = oldRank - newRank;
+  if (result.loading) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <Text style={styles.loadingText}>Loading your results...</Text>
+      </View>
+    );
+  }
+
+  if (!result.data) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        <ErrorState message={result.error?.message ?? 'Results unavailable'} onRetry={result.reload} />
+        <TouchableOpacity style={styles.continueButton} onPress={goHome} activeOpacity={0.85}>
+          <Text style={styles.continueButtonText}>GO HOME</Text>
+        </TouchableOpacity>
+      </View>
+    );
+  }
+
+  const { session, answers } = result.data;
+  const sessionColor = Colors.primary[500];
+  const score = Number(session.session_score);
+  const focus = Number(session.focus_component);
+  const mastery = Number(session.mastery_component);
+  const accuracy = Number(session.assessment_accuracy);
+  const oldScore = Number(session.scholar_score_before ?? 0);
+  const newScore = Number(session.scholar_score_after ?? 0);
+  const scoreDelta = Math.round((newScore - oldScore) * 10) / 10;
+  const endedEarly = session.end_reason === 'prove_it_failed';
+  const retention = session.retention_label || 'Needs Review';
 
   return (
     <View style={styles.container}>
@@ -70,22 +80,30 @@ export default function ResultsScreen() {
           <View style={styles.celebrationIcon}>
             <Trophy size={32} color={Colors.warning[500]} strokeWidth={2} />
           </View>
-          <Text style={styles.celebrationTitle}>SESSION COMPLETE</Text>
-          <Text style={styles.celebrationSubtitle}>{params.subjectName}</Text>
-          {params.topicName ? (
-            <Text style={styles.celebrationTopic}>{params.topicName}</Text>
+          <Text style={styles.celebrationTitle}>
+            {endedEarly ? 'SESSION ENDED EARLY' : 'SESSION COMPLETE'}
+          </Text>
+          <Text style={styles.celebrationSubtitle}>{session.subject_name}</Text>
+          <Text style={styles.celebrationTopic}>{session.topic_name || 'General'}</Text>
+          {session.end_reason === 'prove_it_passed' ? (
+            <View style={styles.endReasonBadge}>
+              <Badge label="COMPLETED EARLY VIA PROVE IT" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
+            </View>
+          ) : null}
+          {endedEarly ? (
+            <Text style={styles.endedEarlyNote}>
+              This session was recorded but does not count toward your Scholar Score or streak.
+            </Text>
           ) : null}
         </View>
 
         <Card padding={Spacing.xl} style={styles.scoreCard}>
           <View style={styles.scoreRingContainer}>
-            <ScoreRing
-              score={score}
-              size={140}
-              label="Session Score"
-              color={sessionColor}
-            />
+            <ScoreRing score={score} size={140} label="Session Score" color={sessionColor} />
           </View>
+          <Text style={styles.sessionScoreText} testID="result-session-score">
+            {score.toFixed(1)} / 100
+          </Text>
 
           <View style={styles.scoreBreakdown}>
             <View style={styles.breakdownItem}>
@@ -93,15 +111,10 @@ export default function ResultsScreen() {
                 <Target size={16} color={Colors.neutral[500]} strokeWidth={2} />
                 <Text style={styles.breakdownLabel}>Focus</Text>
               </View>
-              <Text style={styles.breakdownValue}>
+              <Text style={styles.breakdownValue} testID="result-focus">
                 {focus.toFixed(1)} <Text style={styles.breakdownMax}>/ 30</Text>
               </Text>
-              <ProgressBar
-                value={focus}
-                max={30}
-                color={Colors.success[500]}
-                height={5}
-              />
+              <ProgressBar value={focus} max={30} color={Colors.success[500]} height={5} />
             </View>
 
             <View style={styles.breakdownDivider} />
@@ -111,15 +124,10 @@ export default function ResultsScreen() {
                 <Brain size={16} color={Colors.neutral[500]} strokeWidth={2} />
                 <Text style={styles.breakdownLabel}>Mastery</Text>
               </View>
-              <Text style={styles.breakdownValue}>
+              <Text style={styles.breakdownValue} testID="result-mastery">
                 {mastery.toFixed(1)} <Text style={styles.breakdownMax}>/ 70</Text>
               </Text>
-              <ProgressBar
-                value={mastery}
-                max={70}
-                color={Colors.accent[500]}
-                height={5}
-              />
+              <ProgressBar value={mastery} max={70} color={Colors.accent[500]} height={5} />
             </View>
           </View>
         </Card>
@@ -127,23 +135,27 @@ export default function ResultsScreen() {
         <View style={styles.statsRow}>
           <View style={styles.statCard}>
             <Clock size={18} color={Colors.neutral[400]} strokeWidth={2} />
-            <Text style={styles.statValue}>{params.duration} min</Text>
-            <Text style={styles.statLabel}>Study Time</Text>
+            <Text style={styles.statValue} testID="result-study-time">
+              {formatStudyTime(session.actual_duration_sec)}
+            </Text>
+            <Text style={styles.statLabel}>Actual Study Time</Text>
           </View>
           <View style={styles.statCard}>
             <Brain size={18} color={Colors.neutral[400]} strokeWidth={2} />
-            <Text style={styles.statValue}>{accuracy}%</Text>
-            <Text style={styles.statLabel}>Accuracy</Text>
+            <Text style={styles.statValue} testID="result-accuracy">
+              {Math.round(accuracy)}%
+            </Text>
+            <Text style={styles.statLabel}>Assessment Accuracy</Text>
           </View>
           <View style={styles.statCard}>
             <Sparkles size={18} color={Colors.neutral[400]} strokeWidth={2} />
-            <Text style={styles.statValue}>{params.retention}</Text>
+            <Text style={styles.statValue}>{retention}</Text>
             <Text style={styles.statLabel}>Retention</Text>
           </View>
         </View>
 
         <Card padding={Spacing.lg} style={styles.impactCard}>
-          <Text style={styles.impactTitle}>Your Impact</Text>
+          <Text style={styles.impactTitle}>Your Progress</Text>
 
           <View style={styles.impactRow}>
             <View style={styles.impactLeft}>
@@ -155,27 +167,27 @@ export default function ResultsScreen() {
             </View>
             <View style={styles.impactRight}>
               <Text style={styles.impactArrow}>→</Text>
-              <Text style={styles.impactNewValue}>{newScore.toFixed(1)}</Text>
-              {scoreDelta !== 0 && (
+              <Text style={styles.impactNewValue} testID="result-scholar-score">
+                {newScore.toFixed(1)}
+              </Text>
+              {scoreDelta !== 0 ? (
                 <View
                   style={[
                     styles.deltaBadge,
-                    scoreDelta > 0
-                      ? { backgroundColor: Colors.success[100] }
-                      : { backgroundColor: Colors.neutral[100] },
+                    { backgroundColor: scoreDelta > 0 ? Colors.success[100] : Colors.error[100] },
                   ]}
                 >
                   <Text
                     style={[
                       styles.deltaText,
-                      scoreDelta > 0 ? { color: Colors.success[700] } : { color: Colors.neutral[500] },
+                      { color: scoreDelta > 0 ? Colors.success[700] : Colors.error[700] },
                     ]}
                   >
                     {scoreDelta > 0 ? '+' : ''}
                     {scoreDelta.toFixed(1)}
                   </Text>
                 </View>
-              )}
+              ) : null}
             </View>
           </View>
 
@@ -183,43 +195,12 @@ export default function ResultsScreen() {
 
           <View style={styles.impactRow}>
             <View style={styles.impactLeft}>
-              <Trophy size={18} color={Colors.warning[500]} strokeWidth={2} />
-              <View>
-                <Text style={styles.impactLabel}>Global Rank</Text>
-                <Text style={styles.impactOldValue}>#{oldRank.toLocaleString()}</Text>
-              </View>
+              <Flame size={18} color={Colors.warning[500]} strokeWidth={2} />
+              <Text style={styles.impactLabel}>Streak</Text>
             </View>
-            <View style={styles.impactRight}>
-              <Text style={styles.impactArrow}>→</Text>
-              <Text style={styles.impactNewValue}>#{newRank.toLocaleString()}</Text>
-              {rankDelta !== 0 && (
-                <View
-                  style={[
-                    styles.deltaBadge,
-                    rankDelta > 0
-                      ? { backgroundColor: Colors.success[100] }
-                      : { backgroundColor: Colors.error[100] },
-                  ]}
-                >
-                  {rankDelta > 0 ? (
-                    <ArrowUpRight size={12} color={Colors.success[700]} strokeWidth={2.5} />
-                  ) : rankDelta < 0 ? (
-                    <ArrowDownRight size={12} color={Colors.error[700]} strokeWidth={2.5} />
-                  ) : (
-                    <Minus size={12} color={Colors.neutral[500]} strokeWidth={2.5} />
-                  )}
-                  <Text
-                    style={[
-                      styles.deltaText,
-                      rankDelta > 0 ? { color: Colors.success[700] } : { color: Colors.error[700] },
-                    ]}
-                  >
-                    {rankDelta > 0 ? '+' : ''}
-                    {rankDelta}
-                  </Text>
-                </View>
-              )}
-            </View>
+            <Text style={styles.impactNewValue} testID="result-streak">
+              {session.streak_after ?? 0} {session.streak_after === 1 ? 'day' : 'days'}
+            </Text>
           </View>
         </Card>
 
@@ -228,30 +209,30 @@ export default function ResultsScreen() {
             <View style={styles.assessmentSummaryRow}>
               <Text style={styles.assessmentSummaryLabel}>Correct Answers</Text>
               <Text style={styles.assessmentSummaryValue}>
-                {correct} / {total}
+                {session.assessment_correct} / {session.assessment_total}
               </Text>
             </View>
             <View style={styles.assessmentSummaryDivider} />
             <View style={styles.assessmentSummaryRow}>
-              <Text style={styles.assessmentSummaryLabel}>Accuracy</Text>
-              <Text style={styles.assessmentSummaryValue}>{accuracy}%</Text>
+              <Text style={styles.assessmentSummaryLabel}>Mastery (difficulty-weighted)</Text>
+              <Text style={styles.assessmentSummaryValue}>{Math.round(Number(session.mastery_pct))}%</Text>
             </View>
             <View style={styles.assessmentSummaryDivider} />
             <View style={styles.assessmentSummaryRow}>
               <Text style={styles.assessmentSummaryLabel}>Retention Level</Text>
               <Badge
-                label={params.retention || 'Strong'}
+                label={retention}
                 backgroundColor={
-                  params.retention === 'Strong'
+                  retention === 'Strong'
                     ? Colors.success[100]
-                    : params.retention === 'Moderate'
+                    : retention === 'Moderate'
                     ? Colors.warning[100]
                     : Colors.error[100]
                 }
                 color={
-                  params.retention === 'Strong'
+                  retention === 'Strong'
                     ? Colors.success[700]
-                    : params.retention === 'Moderate'
+                    : retention === 'Moderate'
                     ? Colors.warning[700]
                     : Colors.error[700]
                 }
@@ -261,20 +242,49 @@ export default function ResultsScreen() {
           </Card>
         </View>
 
+        <View style={styles.assessmentSummary}>
+          <Text style={styles.impactTitle}>Answer Review</Text>
+          {answers.map((answer, i) => {
+            const explanation = answer.question_id
+              ? getQuestionById(answer.question_id)?.explanation
+              : undefined;
+            return (
+              <Card key={answer.id} padding={Spacing.md} style={styles.reviewCard}>
+                <View style={styles.reviewHeader}>
+                  {answer.is_correct ? (
+                    <CheckCircle2 size={18} color={Colors.success[500]} strokeWidth={2} />
+                  ) : (
+                    <XCircle size={18} color={Colors.error[500]} strokeWidth={2} />
+                  )}
+                  <Text style={styles.reviewQuestion}>
+                    {i + 1}. {answer.question_text}
+                  </Text>
+                </View>
+                <Text style={styles.reviewLine}>
+                  Your answer:{' '}
+                  {answer.chosen_index !== null ? answer.options[answer.chosen_index] : '—'}
+                </Text>
+                {!answer.is_correct ? (
+                  <Text style={styles.reviewLine}>
+                    Correct answer: {answer.options[answer.correct_index]}
+                  </Text>
+                ) : null}
+                {explanation ? <Text style={styles.reviewExplanation}>{explanation}</Text> : null}
+              </Card>
+            );
+          })}
+        </View>
+
         <View style={styles.actionsRow}>
           <TouchableOpacity
             style={styles.insightsButton}
-            onPress={() => router.push('/(tabs)/profile')}
+            onPress={() => router.dismissTo('/profile')}
             activeOpacity={0.85}
           >
             <TrendingUp size={18} color={Colors.primary[600]} strokeWidth={2} />
-            <Text style={styles.insightsButtonText}>VIEW INSIGHTS</Text>
+            <Text style={styles.insightsButtonText}>VIEW RECORD</Text>
           </TouchableOpacity>
-          <TouchableOpacity
-            style={styles.continueButton}
-            onPress={() => router.replace('/(tabs)/index')}
-            activeOpacity={0.85}
-          >
+          <TouchableOpacity style={styles.continueButton} onPress={goHome} activeOpacity={0.85}>
             <Text style={styles.continueButtonText}>CONTINUE JOURNEY</Text>
             <ChevronRight size={18} color={Colors.neutral[0]} strokeWidth={2.5} />
           </TouchableOpacity>
@@ -520,5 +530,61 @@ const styles = StyleSheet.create({
   },
   bottomSpacer: {
     height: Spacing.xxl,
+  },
+  centered: {
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: Spacing.md,
+    gap: Spacing.md,
+  },
+  loadingText: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 15,
+    color: Colors.neutral[500],
+  },
+  endReasonBadge: {
+    marginTop: Spacing.sm,
+  },
+  endedEarlyNote: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    textAlign: 'center',
+    marginTop: Spacing.sm,
+    maxWidth: 320,
+  },
+  sessionScoreText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 16,
+    color: Colors.neutral[700],
+    marginTop: -Spacing.sm,
+    marginBottom: Spacing.md,
+  },
+  reviewCard: {
+    marginBottom: Spacing.sm,
+  },
+  reviewHeader: {
+    flexDirection: 'row',
+    gap: 8,
+    marginBottom: 6,
+  },
+  reviewQuestion: {
+    flex: 1,
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 14,
+    color: Colors.neutral[900],
+  },
+  reviewLine: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 13,
+    color: Colors.neutral[600],
+    marginTop: 2,
+  },
+  reviewExplanation: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginTop: 6,
+    lineHeight: 17,
   },
 });

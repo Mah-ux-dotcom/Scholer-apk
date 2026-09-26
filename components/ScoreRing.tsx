@@ -68,12 +68,12 @@ export function ScoreRing({
               / {max}
             </Text>
           )}
-          {label && (
+          {label ? (
             <Text style={[styles.label, { fontSize: size * 0.1 }]}>{label}</Text>
-          )}
+          ) : null}
         </View>
       </View>
-      {sublabel && <Text style={styles.sublabel}>{sublabel}</Text>}
+      {sublabel ? <Text style={styles.sublabel}>{sublabel}</Text> : null}
     </View>
   );
 }

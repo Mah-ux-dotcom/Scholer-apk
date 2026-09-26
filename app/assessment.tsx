@@ -1,4 +1,4 @@
-import { useEffect, useState, useRef, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -8,150 +8,172 @@ import {
   Platform,
   ActivityIndicator,
 } from 'react-native';
-import { useRouter, useLocalSearchParams } from 'expo-router';
-import { Brain, CheckCircle2, XCircle, ChevronRight } from 'lucide-react-native';
+import { useRouter, useNavigation } from 'expo-router';
+import { Brain, ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
-import { getQuestionsForSubject } from '@/lib/questionBank';
 import {
-  calculateFocusScore,
-  calculateMasteryScore,
-  calculateSessionScore,
-  getRetentionLabel,
-} from '@/lib/scoring';
+  createAssessment,
+  gradeAssessment,
+  type Assessment,
+  type GradedAssessment,
+} from '@/lib/assessment';
+import {
+  clearPendingSession,
+  getPendingSession,
+  sessionConfigToParams,
+  type SessionDraft,
+} from '@/lib/activeSession';
+import { PROVE_IT_PASS_PCT, passesProveIt } from '@/lib/scoring';
 import { useStudentData } from '@/lib/useStudentData';
-import type { QuizQuestion } from '@/lib/types';
+import { ErrorState } from '@/components/ui';
+import type { SessionEndReason } from '@/lib/types';
+
+const QUESTION_DIFFICULTY = ['Easy', 'Medium', 'Hard', 'Expert'];
+
+type Stage =
+  | { kind: 'answering' }
+  | { kind: 'prove_it_failed'; graded: GradedAssessment }
+  | { kind: 'saving' }
+  | { kind: 'save_failed'; graded: GradedAssessment; endReason: SessionEndReason; message: string };
 
 export default function AssessmentScreen() {
   const router = useRouter();
-  const params = useLocalSearchParams<{
-    subjectId: string;
-    subjectName: string;
-    topicId: string;
-    topicName: string;
-    mode: string;
-    duration: string;
-    actualDuration: string;
-    interactionCount: string;
-    prematureExits: string;
-    color: string;
-  }>();
-
-  const data = useStudentData();
-  const [questions, setQuestions] = useState<QuizQuestion[]>([]);
-  const [currentIndex, setCurrentIndex] = useState(0);
-  const [answers, setAnswers] = useState<number[]>([]);
-  const [timeSpent, setTimeSpent] = useState<number[]>([]);
-  const [showResult, setShowResult] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const questionStartRef = useRef(Date.now());
-
-  useEffect(() => {
-    const qs = getQuestionsForSubject(params.subjectName || 'Mathematics', 5);
-    setQuestions(qs);
-    setAnswers(new Array(qs.length).fill(-1));
-    setTimeSpent(new Array(qs.length).fill(0));
-  }, [params.subjectName]);
-
-  const handleAnswer = useCallback(
-    (optionIndex: number) => {
-      if (showResult) return;
-      const elapsed = Math.round((Date.now() - questionStartRef.current) / 1000);
-      const newTimeSpent = [...timeSpent];
-      newTimeSpent[currentIndex] = elapsed;
-      setTimeSpent(newTimeSpent);
-
-      const newAnswers = [...answers];
-      newAnswers[currentIndex] = optionIndex;
-      setAnswers(newAnswers);
-      setShowResult(true);
-    },
-    [showResult, timeSpent, answers, currentIndex],
-  );
-
-  const handleNext = useCallback(async () => {
-    setShowResult(false);
-    questionStartRef.current = Date.now();
-
-    if (currentIndex + 1 < questions.length) {
-      setCurrentIndex(currentIndex + 1);
-    } else {
-      setSaving(true);
-      const actualDuration = parseInt(params.actualDuration || '0', 10);
-      const plannedDuration = parseInt(params.duration || '25', 10) * 60;
-      const interactions = parseInt(params.interactionCount || '0', 10);
-      const exits = parseInt(params.prematureExits || '0', 10);
-
-      const correct = questions.filter((q, i) => answers[i] === q.correctIndex).length;
-      const focusComponent = calculateFocusScore(
-        actualDuration,
-        plannedDuration,
-        exits,
-        interactions,
-      );
-      const masteryComponent = calculateMasteryScore(
-        correct,
-        questions.length,
-        questions.map((q) => q.difficulty),
-        timeSpent,
-      );
-      const sessionScore = calculateSessionScore(focusComponent, masteryComponent);
-      const accuracy = Math.round((correct / questions.length) * 100);
-      const retentionLabel = getRetentionLabel(correct / questions.length);
-
-      const { result } = await data.saveSession(
-        params.subjectId,
-        params.subjectName,
-        params.topicId || null,
-        params.topicName || null,
-        params.mode,
-        parseInt(params.duration || '25', 10),
-        actualDuration,
-        focusComponent,
-        masteryComponent,
-        sessionScore,
-        accuracy,
-        correct,
-        questions.length,
-        retentionLabel,
-        questions,
-        answers,
-        timeSpent,
-      );
-
-      setSaving(false);
-
-      const qp = new URLSearchParams({
-        subjectName: params.subjectName || '',
-        topicName: params.topicName || '',
-        duration: params.duration || '25',
-        focus: String(focusComponent),
-        mastery: String(masteryComponent),
-        score: String(sessionScore),
-        accuracy: String(accuracy),
-        correct: String(correct),
-        total: String(questions.length),
-        retention: retentionLabel,
-        oldScore: String(result.oldScholarScore),
-        newScore: String(result.newScholarScore),
-        oldRank: String(result.oldRank),
-        newRank: String(result.newRank),
-        color: params.color || Colors.primary[500],
-      });
-
-      router.replace(`/results?${qp.toString()}`);
+  const [draft] = useState<SessionDraft | null>(() => getPendingSession());
+  const [setup] = useState<{ assessment: Assessment | null; error: string | null }>(() => {
+    if (!draft) return { assessment: null, error: null };
+    try {
+      return {
+        assessment: createAssessment(draft.config.subjectName, draft.config.topicName),
+        error: null,
+      };
+    } catch (e) {
+      return { assessment: null, error: e instanceof Error ? e.message : String(e) };
     }
-  }, [showResult, currentIndex, questions, answers, timeSpent, params, data, router]);
+  });
 
-  if (questions.length === 0) {
+  if (!draft) {
     return (
       <View style={styles.loadingContainer}>
-        <ActivityIndicator size="large" color={Colors.primary[500]} />
-        <Text style={styles.loadingText}>Preparing assessment...</Text>
+        <Text style={styles.loadingText}>There is no study session waiting for an assessment.</Text>
+        <TouchableOpacity style={styles.nextButton} onPress={() => router.replace('/study')}>
+          <Text style={styles.nextButtonText}>START A SESSION</Text>
+        </TouchableOpacity>
       </View>
     );
   }
 
-  if (saving) {
+  if (!setup.assessment) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState message={setup.error ?? 'The assessment could not be prepared.'} />
+      </View>
+    );
+  }
+
+  return <AssessmentRunner draft={draft} assessment={setup.assessment} />;
+}
+
+function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessment: Assessment }) {
+  const router = useRouter();
+  const navigation = useNavigation();
+  const data = useStudentData();
+  const { questions } = assessment;
+  const { config } = draft;
+
+  const [currentIndex, setCurrentIndex] = useState(0);
+  const [answers, setAnswers] = useState<Record<string, number>>({});
+  const [timeSpent, setTimeSpent] = useState<Record<string, number>>({});
+  const [stage, setStage] = useState<Stage>({ kind: 'answering' });
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [leaveBlocked, setLeaveBlocked] = useState(false);
+  const questionStartRef = useRef(Date.now());
+  const leavingRef = useRef(false);
+
+  // The session is only recorded once the assessment is completed, so leaving
+  // this screen by gesture/back is blocked.
+  useEffect(() => {
+    return navigation.addListener('beforeRemove', (e) => {
+      if (leavingRef.current) return;
+      e.preventDefault();
+      setLeaveBlocked(true);
+    });
+  }, [navigation]);
+
+  const answeredCount = questions.filter((q) => answers[q.id] !== undefined).length;
+  const allAnswered = answeredCount === questions.length;
+
+  /** Adds the time spent on the current question and moves to another one. */
+  const goTo = useCallback(
+    (index: number) => {
+      const q = questions[currentIndex];
+      const elapsed = (Date.now() - questionStartRef.current) / 1000;
+      setTimeSpent((prev) => ({ ...prev, [q.id]: (prev[q.id] ?? 0) + elapsed }));
+      questionStartRef.current = Date.now();
+      setCurrentIndex(index);
+    },
+    [questions, currentIndex],
+  );
+
+  const save = useCallback(
+    async (graded: GradedAssessment, endReason: SessionEndReason) => {
+      setStage({ kind: 'saving' });
+      try {
+        const sessionId = await data.recordSession({ draft, graded, endReason });
+        clearPendingSession();
+        leavingRef.current = true;
+        router.replace(`/results?sessionId=${encodeURIComponent(sessionId)}`);
+      } catch (e) {
+        setStage({
+          kind: 'save_failed',
+          graded,
+          endReason,
+          message: e instanceof Error ? e.message : String(e),
+        });
+      }
+    },
+    [data, draft, router],
+  );
+
+  const handleSubmit = useCallback(() => {
+    if (!allAnswered) {
+      setSubmitError('Answer every question before submitting.');
+      return;
+    }
+    const q = questions[currentIndex];
+    const elapsed = (Date.now() - questionStartRef.current) / 1000;
+    const finalTimes = { ...timeSpent, [q.id]: (timeSpent[q.id] ?? 0) + elapsed };
+
+    let graded: GradedAssessment;
+    try {
+      graded = gradeAssessment(
+        assessment,
+        questions.map((question) => ({
+          questionId: question.id,
+          chosenDisplayIndex: answers[question.id] ?? -1,
+          timeSpentSec: finalTimes[question.id] ?? 0,
+        })),
+      );
+    } catch (e) {
+      setSubmitError(e instanceof Error ? e.message : String(e));
+      return;
+    }
+
+    if (draft.exit === 'completed') {
+      save(graded, 'completed');
+    } else if (passesProveIt(graded.accuracyPct)) {
+      save(graded, 'prove_it_passed');
+    } else {
+      setStage({ kind: 'prove_it_failed', graded });
+    }
+  }, [allAnswered, questions, currentIndex, timeSpent, answers, assessment, draft.exit, save]);
+
+  const handleReturnToStudy = useCallback(() => {
+    leavingRef.current = true;
+    const params = new URLSearchParams({ ...sessionConfigToParams(config), resume: '1' });
+    router.replace(`/session?${params.toString()}`);
+  }, [config, router]);
+
+  if (stage.kind === 'saving') {
     return (
       <View style={styles.loadingContainer}>
         <ActivityIndicator size="large" color={Colors.primary[500]} />
@@ -160,31 +182,115 @@ export default function AssessmentScreen() {
     );
   }
 
+  if (stage.kind === 'save_failed') {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState
+          message={`${stage.message}. Your answers are kept — try again.`}
+          onRetry={() => save(stage.graded, stage.endReason)}
+        />
+      </View>
+    );
+  }
+
+  if (stage.kind === 'prove_it_failed') {
+    const { graded } = stage;
+    return (
+      <View style={[styles.loadingContainer, styles.failedContainer]}>
+        <View style={styles.failedCard}>
+          <AlertTriangle size={32} color={Colors.warning[500]} strokeWidth={2} />
+          <Text style={styles.failedTitle}>Not quite yet</Text>
+          <Text style={styles.failedText}>
+            You scored {graded.correct} / {graded.total} ({Math.round(graded.accuracyPct)}%). Ending a
+            session early requires at least {PROVE_IT_PASS_PCT}%.
+          </Text>
+          <TouchableOpacity style={styles.primaryButton} onPress={handleReturnToStudy} activeOpacity={0.85}>
+            <Text style={styles.primaryButtonText}>RETURN TO STUDYING</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={styles.secondaryButton}
+            onPress={() => save(graded, 'prove_it_failed')}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.secondaryButtonText}>END SESSION ANYWAY</Text>
+          </TouchableOpacity>
+          <Text style={styles.failedNote}>
+            Ending now records the session as ended early. It won't count toward your Scholar Score or
+            streak.
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
   const q = questions[currentIndex];
-  const chosen = answers[currentIndex];
-  const isCorrect = chosen === q.correctIndex;
-  const progress = ((currentIndex + (showResult ? 1 : 0)) / questions.length) * 100;
-  const sessionColor = params.color || Colors.primary[500];
+  const chosen = answers[q.id];
+  const isLast = currentIndex === questions.length - 1;
+  const progress = (answeredCount / questions.length) * 100;
+  const sessionColor = config.color || Colors.primary[500];
+
+  let topicNote: string | null = null;
+  if (config.topicName && !assessment.topic) {
+    topicNote = `No ${config.topicName} questions yet — these are general ${assessment.subject} questions.`;
+  } else if (assessment.topic && assessment.topicQuestionCount < questions.length) {
+    topicNote = `${assessment.topicQuestionCount} ${assessment.topic} questions, plus general ${assessment.subject} questions.`;
+  }
 
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Assessment</Text>
-        <Text style={styles.headerSubtitle}>
-          {params.subjectName} — {params.topicName || 'General'}
+        <Text style={styles.headerTitle}>
+          {draft.exit === 'prove_it' ? 'Prove What You Know' : 'Assessment'}
         </Text>
+        <Text style={styles.headerSubtitle}>
+          {config.subjectName} — {config.topicName || 'General'}
+        </Text>
+        {draft.exit === 'prove_it' ? (
+          <Text style={styles.headerNote}>
+            Score at least {PROVE_IT_PASS_PCT}% to end your session early.
+          </Text>
+        ) : null}
+        {topicNote ? <Text style={styles.headerNote}>{topicNote}</Text> : null}
       </View>
 
       <View style={styles.progressBarContainer}>
         <View style={styles.progressTrack}>
-          <View
-            style={[styles.progressFill, { width: `${progress}%`, backgroundColor: sessionColor }]}
-          />
+          <View style={[styles.progressFill, { width: `${progress}%`, backgroundColor: sessionColor }]} />
         </View>
         <Text style={styles.progressText}>
-          {currentIndex + 1} of {questions.length}
+          {answeredCount} of {questions.length} answered
         </Text>
       </View>
+
+      <View style={styles.dotsRow}>
+        {questions.map((question, i) => (
+          <TouchableOpacity
+            key={question.id}
+            onPress={() => goTo(i)}
+            style={[
+              styles.dot,
+              answers[question.id] !== undefined && { backgroundColor: sessionColor, borderColor: sessionColor },
+              i === currentIndex && styles.dotCurrent,
+            ]}
+            accessibilityLabel={`Question ${i + 1}`}
+          >
+            <Text
+              style={[
+                styles.dotText,
+                answers[question.id] !== undefined && { color: Colors.neutral[0] },
+              ]}
+            >
+              {i + 1}
+            </Text>
+          </TouchableOpacity>
+        ))}
+      </View>
+
+      {leaveBlocked ? (
+        <Text style={styles.leaveNotice}>
+          Finish the assessment to record your session.
+        </Text>
+      ) : null}
 
       <ScrollView
         style={styles.scrollView}
@@ -195,10 +301,12 @@ export default function AssessmentScreen() {
           <View style={styles.questionHeader}>
             <View style={[styles.difficultyBadge, { backgroundColor: sessionColor + '20' }]}>
               <Text style={[styles.difficultyText, { color: sessionColor }]}>
-                {['Easy', 'Basic', 'Medium', 'Hard', 'Expert'][q.difficulty] || 'Medium'}
+                {QUESTION_DIFFICULTY[q.difficulty - 1] ?? 'Medium'}
               </Text>
             </View>
-            <Text style={styles.questionNumber}>Question {currentIndex + 1}</Text>
+            <Text style={styles.questionNumber}>
+              Question {currentIndex + 1} · {q.topic}
+            </Text>
           </View>
 
           <Text style={styles.questionText}>{q.question}</Text>
@@ -206,83 +314,72 @@ export default function AssessmentScreen() {
           <View style={styles.optionsContainer}>
             {q.options.map((opt, i) => {
               const isSelected = chosen === i;
-              const isCorrectOption = i === q.correctIndex;
-              const showCorrect = showResult && isCorrectOption;
-              const showWrong = showResult && isSelected && !isCorrectOption;
-
               return (
                 <TouchableOpacity
-                  key={i}
+                  key={`${q.id}-${i}`}
                   style={[
                     styles.option,
-                    isSelected && !showResult && { borderColor: sessionColor, backgroundColor: sessionColor + '10' },
-                    showCorrect && { borderColor: Colors.success[500], backgroundColor: Colors.success[50] },
-                    showWrong && { borderColor: Colors.error[500], backgroundColor: Colors.error[50] },
+                    isSelected && { borderColor: sessionColor, backgroundColor: sessionColor + '10' },
                   ]}
-                  onPress={() => !showResult && handleAnswer(i)}
-                  disabled={showResult}
+                  onPress={() => {
+                    setSubmitError(null);
+                    setAnswers((prev) => ({ ...prev, [q.id]: i }));
+                  }}
                   activeOpacity={0.7}
+                  testID={`option-${i}`}
                 >
-                  <Text
-                    style={[
-                      styles.optionText,
-                      isSelected && !showResult && { color: sessionColor },
-                      showCorrect && { color: Colors.success[700] },
-                      showWrong && { color: Colors.error[700] },
-                    ]}
-                  >
-                    {opt}
-                  </Text>
-                  {showCorrect && (
-                    <CheckCircle2 size={20} color={Colors.success[500]} strokeWidth={2} />
-                  )}
-                  {showWrong && (
-                    <XCircle size={20} color={Colors.error[500]} strokeWidth={2} />
-                  )}
+                  <Text style={[styles.optionText, isSelected && { color: sessionColor }]}>{opt}</Text>
+                  {isSelected ? <CheckCircle2 size={20} color={sessionColor} strokeWidth={2} /> : null}
                 </TouchableOpacity>
               );
             })}
           </View>
 
-          {showResult && (
-            <View style={styles.explanationCard}>
-              <View style={styles.explanationHeader}>
-                <Brain size={16} color={Colors.neutral[600]} strokeWidth={2} />
-                <Text style={styles.explanationTitle}>Explanation</Text>
-              </View>
-              <Text style={styles.explanationText}>{q.explanation}</Text>
+          <View style={styles.explanationCard}>
+            <View style={styles.explanationHeader}>
+              <Brain size={16} color={Colors.neutral[600]} strokeWidth={2} />
+              <Text style={styles.explanationTitle}>How this works</Text>
             </View>
-          )}
+            <Text style={styles.explanationText}>
+              You can change answers until you submit. Correct answers and explanations are shown
+              on your results.
+            </Text>
+          </View>
         </View>
       </ScrollView>
 
-      {showResult && (
-        <View style={styles.bottomBar}>
-          <View style={styles.resultIndicator}>
-            {isCorrect ? (
-              <>
-                <CheckCircle2 size={20} color={Colors.success[500]} strokeWidth={2} />
-                <Text style={styles.resultText}>Correct!</Text>
-              </>
-            ) : (
-              <>
-                <XCircle size={20} color={Colors.error[500]} strokeWidth={2} />
-                <Text style={styles.resultText}>Not quite right</Text>
-              </>
-            )}
-          </View>
+      <View style={styles.bottomBar}>
+        <TouchableOpacity
+          style={[styles.backButton, currentIndex === 0 && styles.buttonDisabled]}
+          onPress={() => goTo(currentIndex - 1)}
+          disabled={currentIndex === 0}
+          activeOpacity={0.85}
+        >
+          <ChevronLeft size={18} color={Colors.neutral[700]} strokeWidth={2.5} />
+          <Text style={styles.backButtonText}>Previous</Text>
+        </TouchableOpacity>
+        {submitError ? <Text style={styles.submitError}>{submitError}</Text> : null}
+        {isLast ? (
           <TouchableOpacity
-            style={styles.nextButton}
-            onPress={handleNext}
+            style={[styles.nextButton, !allAnswered && styles.buttonDisabled]}
+            onPress={handleSubmit}
+            disabled={!allAnswered}
             activeOpacity={0.85}
           >
-            <Text style={styles.nextButtonText}>
-              {currentIndex + 1 < questions.length ? 'Next Question' : 'See Results'}
-            </Text>
+            <Text style={styles.nextButtonText}>Submit</Text>
             <ChevronRight size={18} color={Colors.neutral[0]} strokeWidth={2.5} />
           </TouchableOpacity>
-        </View>
-      )}
+        ) : (
+          <TouchableOpacity
+            style={styles.nextButton}
+            onPress={() => goTo(currentIndex + 1)}
+            activeOpacity={0.85}
+          >
+            <Text style={styles.nextButtonText}>Next</Text>
+            <ChevronRight size={18} color={Colors.neutral[0]} strokeWidth={2.5} />
+          </TouchableOpacity>
+        )}
+      </View>
     </View>
   );
 }
@@ -297,11 +394,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
     gap: Spacing.md,
+    padding: Spacing.md,
+    backgroundColor: Colors.neutral[50],
   },
   loadingText: {
     fontFamily: Typography.fontFamilyMedium,
     fontSize: 15,
     color: Colors.neutral[500],
+    textAlign: 'center',
   },
   header: {
     alignItems: 'center',
@@ -320,11 +420,18 @@ const styles = StyleSheet.create({
     color: Colors.neutral[500],
     marginTop: 2,
   },
+  headerNote: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.primary[700],
+    marginTop: 6,
+    textAlign: 'center',
+  },
   progressBarContainer: {
     flexDirection: 'row',
     alignItems: 'center',
     paddingHorizontal: Spacing.md,
-    marginBottom: Spacing.md,
+    marginBottom: Spacing.sm,
     gap: Spacing.sm,
   },
   progressTrack: {
@@ -342,6 +449,38 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontFamilyMedium,
     fontSize: 12,
     color: Colors.neutral[500],
+  },
+  dotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    gap: Spacing.sm,
+    paddingHorizontal: Spacing.md,
+  },
+  dot: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    borderWidth: 1.5,
+    borderColor: Colors.neutral[300],
+    backgroundColor: Colors.neutral[0],
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  dotCurrent: {
+    borderColor: Colors.neutral[900],
+    borderWidth: 2,
+  },
+  dotText: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 12,
+    color: Colors.neutral[600],
+  },
+  leaveNotice: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.warning[700],
+    textAlign: 'center',
+    marginTop: Spacing.sm,
   },
   scrollView: {
     flex: 1,
@@ -362,6 +501,7 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'center',
     marginBottom: Spacing.md,
+    gap: Spacing.sm,
   },
   difficultyBadge: {
     paddingHorizontal: 10,
@@ -373,9 +513,11 @@ const styles = StyleSheet.create({
     fontSize: 11,
   },
   questionNumber: {
+    flexShrink: 1,
     fontFamily: Typography.fontFamilyMedium,
     fontSize: 12,
     color: Colors.neutral[400],
+    textAlign: 'right',
   },
   questionText: {
     fontFamily: Typography.fontFamilySemiBold,
@@ -435,17 +577,32 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
+    gap: Spacing.sm,
     paddingBottom: Spacing.md + 8,
   },
-  resultIndicator: {
+  submitError: {
+    flex: 1,
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.error[600],
+    textAlign: 'center',
+  },
+  backButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8,
+    gap: 4,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 12,
+    borderRadius: Radius.lg,
+    backgroundColor: Colors.neutral[100],
   },
-  resultText: {
+  backButtonText: {
     fontFamily: Typography.fontFamilySemiBold,
-    fontSize: 15,
+    fontSize: 14,
     color: Colors.neutral[700],
+  },
+  buttonDisabled: {
+    opacity: 0.4,
   },
   nextButton: {
     flexDirection: 'row',
@@ -460,5 +617,65 @@ const styles = StyleSheet.create({
     fontFamily: Typography.fontFamilyBold,
     fontSize: 14,
     color: Colors.neutral[0],
+  },
+  failedContainer: {
+    padding: Spacing.lg,
+  },
+  failedCard: {
+    backgroundColor: Colors.neutral[0],
+    borderRadius: Radius.xl,
+    padding: Spacing.xl,
+    width: '100%',
+    maxWidth: 380,
+    alignItems: 'center',
+    gap: Spacing.sm,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+  },
+  failedTitle: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 20,
+    color: Colors.neutral[900],
+  },
+  failedText: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 14,
+    color: Colors.neutral[600],
+    textAlign: 'center',
+    lineHeight: 20,
+    marginBottom: Spacing.sm,
+  },
+  primaryButton: {
+    width: '100%',
+    backgroundColor: Colors.primary[600],
+    borderRadius: Radius.lg,
+    paddingVertical: Spacing.md,
+    alignItems: 'center',
+  },
+  primaryButtonText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 14,
+    color: Colors.neutral[0],
+    letterSpacing: 0.5,
+  },
+  secondaryButton: {
+    width: '100%',
+    backgroundColor: Colors.neutral[100],
+    borderRadius: Radius.lg,
+    paddingVertical: Spacing.md,
+    alignItems: 'center',
+  },
+  secondaryButtonText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 14,
+    color: Colors.neutral[700],
+    letterSpacing: 0.5,
+  },
+  failedNote: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[400],
+    textAlign: 'center',
+    marginTop: Spacing.xs,
   },
 });

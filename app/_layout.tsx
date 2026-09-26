@@ -36,6 +36,8 @@ export default function RootLayout() {
   return (
     <>
       <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="session" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="assessment" options={{ gestureEnabled: false }} />
         <Stack.Screen name="+not-found" />
       </Stack>
       <StatusBar style="dark" />
