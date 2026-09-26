@@ -103,85 +103,6 @@ export interface Achievement {
   metric: string;
 }
 
-export interface LeaderboardEntry {
-  id: string;
-  student_name: string;
-  country: string | null;
-  country_code: string | null;
-  scholar_score: number;
-  focus_score: number;
-  mastery_score: number;
-  sessions: number;
-  streak: number;
-  scope: string;
-  is_current_student: boolean;
-}
-
-export interface Opportunity {
-  id: string;
-  title: string;
-  provider: string;
-  provider_type: string;
-  opportunity_type: string;
-  description: string | null;
-  educational_stage: string | null;
-  countries: string[] | null;
-  subjects: string[] | null;
-  min_scholar_score: number;
-  min_mastery: number;
-  deadline: string | null;
-  available_awards: number;
-  funding_benefit: string | null;
-  application_url: string | null;
-  application_instructions: string | null;
-  is_demo: boolean;
-  logo_color: string;
-}
-
-export interface Friend {
-  id: string;
-  name: string;
-  country: string | null;
-  country_code: string | null;
-  scholar_score: number;
-  streak: number;
-  sessions: number;
-  status: string;
-}
-
-export interface Challenge {
-  id: string;
-  friend_name: string;
-  subject_name: string | null;
-  target_score: number;
-  my_score: number;
-  friend_score: number;
-  status: string;
-  deadline: string | null;
-  winner: string | null;
-}
-
-export interface Competition {
-  id: string;
-  name: string;
-  season: string;
-  description: string | null;
-  total_participants: number;
-  qualification_pool: number;
-  status: string;
-  is_demo: boolean;
-}
-
-export interface CompetitionResult {
-  id: string;
-  competition_id: string;
-  student_name: string;
-  rank: number;
-  scholar_score: number;
-  qualified: boolean;
-  is_current_student: boolean;
-}
-
 /**
  * The student's profile. Identity fields come from app_settings; performance
  * fields are the Phase 1 summary written by record_study_session().
@@ -205,6 +126,14 @@ export interface StudentProfile {
   totalSessions: number;
   totalStudySeconds: number;
   isPro: boolean;
+  /** Share this code so friends can send a request. */
+  friendCode: string;
+  /** Student's choice to appear on public leaderboards. */
+  showOnLeaderboards: boolean;
+  /** Recency-weighted Session Score before the evidence factor. */
+  performanceScore: number;
+  /** Valid sessions counted towards the evidence factor (max 5). */
+  evidenceSessions: number;
   nextGoalScore: number;
   targetOpportunity: string;
   targetRequiredScore: number;
@@ -223,3 +152,245 @@ export interface Question {
   difficulty: number;
   explanation: string;
 }
+
+// ── Phase 3: competition, leaderboards, opportunities, social ───────────────
+
+/** A public leaderboard row (no internal ids, no private data). */
+export interface LeaderboardRow {
+  rank: number;
+  display_name: string;
+  country: string;
+  country_code: string;
+  scholar_score: number;
+  sessions: number;
+  is_me: boolean;
+}
+
+export type LeaderboardScope = 'global' | 'national' | 'friends';
+
+export type Phase = 'draft' | 'upcoming' | 'active' | 'ended' | 'finalized' | 'cancelled';
+
+export type SeasonStatusCode =
+  | 'upcoming'
+  | 'cancelled'
+  | 'awaiting_results'
+  | 'qualified'
+  | 'not_qualified'
+  | 'did_not_participate'
+  | 'not_eligible'
+  | 'building_eligibility'
+  | 'below_minimum'
+  | 'forming'
+  | 'qualifying'
+  | 'outside_cutoff';
+
+export interface SeasonStatus {
+  status: SeasonStatusCode;
+  reason: string | null;
+  season_sessions: number;
+  season_rank: number | null;
+  field_size: number | null;
+  cutoff_score: number | null;
+  points_to_cutoff: number | null;
+}
+
+export interface Season {
+  id: string;
+  name: string;
+  description: string;
+  starts_at: string;
+  ends_at: string;
+  phase: Phase;
+  qualification_cutoff_rank: number;
+  min_qualifying_score: number;
+  min_season_sessions: number;
+  is_demo: boolean;
+  my: SeasonStatus;
+}
+
+export interface RoundEntrySummary {
+  status: 'in_progress' | 'submitted' | 'expired';
+  score: number | null;
+  correct: number | null;
+  total: number | null;
+  time_taken_sec: number | null;
+  final_rank: number | null;
+  advanced: boolean | null;
+  deadline_at: string;
+  provisional_rank: number | null;
+}
+
+export interface CompetitionRound {
+  id: string;
+  name: string;
+  description: string;
+  stage_order: number;
+  entry_rule: 'season_eligible' | 'season_qualified' | 'advanced_from_previous';
+  starts_at: string;
+  ends_at: string;
+  phase: Phase;
+  subject: string | null;
+  question_count: number;
+  time_limit_sec: number;
+  advance_top_n: number | null;
+  participants: number;
+  my_entry: RoundEntrySummary | null;
+  can_enter: boolean;
+  block_reason: string | null;
+}
+
+export interface Standing {
+  ranked: boolean;
+  not_ranked_reason: string | null;
+  scholar_score: number;
+  performance_score: number;
+  evidence_sessions: number;
+  evidence_required: number;
+  global_rank: number | null;
+  global_field: number;
+  national_rank: number | null;
+  national_field: number | null;
+  country_code: string;
+}
+
+export interface CompetitionOverview {
+  standing: Standing;
+  season: Season | null;
+  rounds: CompetitionRound[];
+}
+
+export interface RoundQuestion {
+  id: string;
+  topic: string;
+  question: string;
+  options: string[];
+  difficulty: number;
+}
+
+export interface StartedRound {
+  entry_id: string;
+  round_id: string;
+  round_name: string;
+  deadline_at: string;
+  resumed: boolean;
+  questions: RoundQuestion[];
+}
+
+export interface RoundSubmission {
+  status: 'submitted' | 'expired';
+  score?: number;
+  correct?: number;
+  total?: number;
+  time_taken_sec?: number;
+  provisional_rank?: number;
+  participants?: number;
+}
+
+export interface RoundLeaderboardRow {
+  rank: number;
+  display_name: string;
+  country_code: string;
+  score: number;
+  time_taken_sec: number;
+  advanced: boolean | null;
+  is_me: boolean;
+}
+
+export interface CompetitionHistory {
+  entries: {
+    season_name: string;
+    round_name: string;
+    stage_order: number;
+    status: string;
+    score: number | null;
+    correct: number | null;
+    total: number | null;
+    final_rank: number | null;
+    advanced: boolean | null;
+    submitted_at: string | null;
+    round_phase: Phase;
+  }[];
+  qualifications: {
+    season_name: string;
+    status: 'qualified' | 'not_qualified';
+    final_rank: number;
+    field_size: number;
+    final_scholar_score: number;
+    decided_at: string;
+  }[];
+  selections: {
+    opportunity_title: string;
+    provider: string;
+    status: 'selected' | 'awarded' | 'not_selected';
+    decided_at: string;
+  }[];
+}
+
+export type Eligibility = 'eligible' | 'may_be_eligible' | 'not_eligible';
+
+export interface EligibilityCheck {
+  criterion: 'stage' | 'country' | 'scholar_score' | 'mastery' | 'subjects' | 'qualification';
+  status: 'met' | 'not_met' | 'unknown';
+  required: string | number | null;
+  actual?: number;
+}
+
+/** An open opportunity with the signed-in student's server-computed eligibility. */
+export interface OpportunityMatch {
+  id: string;
+  title: string;
+  provider: string;
+  provider_type: string;
+  is_scholar_funded: boolean;
+  opportunity_type: string;
+  description: string | null;
+  educational_stage: string | null;
+  countries: string[] | null;
+  subjects: string[] | null;
+  min_scholar_score: number;
+  min_mastery: number;
+  deadline: string | null;
+  available_awards: number;
+  funding_benefit: string | null;
+  funding_type: string | null;
+  application_url: string | null;
+  application_instructions: string | null;
+  is_demo: boolean;
+  logo_color: string;
+  eligibility: Eligibility;
+  checks: EligibilityCheck[];
+  selection_status: 'selected' | 'awarded' | 'not_selected' | null;
+}
+
+export interface FriendRow {
+  friendship_id: string;
+  display_name: string;
+  country_code: string;
+  status: 'pending' | 'accepted';
+  direction: 'friends' | 'incoming' | 'outgoing';
+  scholar_score: number | null;
+  streak: number | null;
+}
+
+export type ChallengeMetric = 'sessions' | 'study_minutes' | 'correct_answers';
+
+export interface ChallengeRow {
+  id: string;
+  title: string;
+  metric: ChallengeMetric;
+  target: number;
+  subject: string | null;
+  starts_at: string;
+  ends_at: string;
+  state: 'active' | 'ended' | 'finished' | 'cancelled';
+  is_creator: boolean;
+  my_status: 'invited' | 'joined';
+  participants: {
+    display_name: string;
+    status: 'invited' | 'joined';
+    is_me: boolean;
+    progress: number | null;
+    reached: boolean | null;
+  }[];
+}
+

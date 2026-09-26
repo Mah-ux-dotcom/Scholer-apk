@@ -18,6 +18,7 @@ const migrationsDir = path.join(root, 'supabase/migrations');
 const SUPABASE_BOOTSTRAP = `
   CREATE ROLE anon NOLOGIN;
   CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE service_role NOLOGIN;
   CREATE SCHEMA auth;
   CREATE TABLE auth.users (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),

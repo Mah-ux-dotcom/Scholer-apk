@@ -58,6 +58,24 @@ const timezoneId = ['Pacific/Honolulu', 'America/Los_Angeles', 'America/New_York
   }) ?? 'UTC';
 
 const db = await createTestDb();
+// Phase 3 fixtures: a real (non-demo) season with a qualification cutoff of 1,
+// a Physics round, and opportunities that depend on country / qualification.
+const [seasonRow] = (await db.query(
+  `INSERT INTO competition_seasons (name, description, starts_at, ends_at, status, qualification_cutoff_rank, min_season_sessions)
+   VALUES ('E2E Academic Season', 'Browser test season', now() - interval '1 day', now() + interval '7 days', 'published', 1, 1)
+   RETURNING *`,
+)).rows;
+await db.query(
+  `INSERT INTO competition_rounds (season_id, stage_order, name, entry_rule, starts_at, ends_at, status, subject, question_count, time_limit_sec, advance_top_n)
+   VALUES ($1, 1, 'Qualification Round', 'season_eligible', now() - interval '1 hour', now() + interval '1 day', 'published', 'Physics', 5, 900, 1)`,
+  [seasonRow.id],
+);
+await db.query(
+  `INSERT INTO opportunities (title, provider, provider_type, opportunity_type, countries, min_scholar_score, deadline, status, is_demo, required_season_id)
+   VALUES ('Nigeria STEM Award', 'Example Trust', 'partner', 'Grant', ARRAY['NG'], 10, current_date + 30, 'open', false, NULL),
+          ('Season Qualifier Fellowship', 'Example Foundation', 'partner', 'Fellowship', NULL, 0, current_date + 60, 'open', false, $1)`,
+  [seasonRow.id],
+);
 const fake = createFakeSupabase(db);
 const browser = await chromium.launch({ args: ['--no-proxy-server'] });
 const context = await browser.newContext({ timezoneId, viewport: { width: 400, height: 860 } });
@@ -158,6 +176,35 @@ async function answerAll(pattern, subject) {
     await page.getByTestId(`option-${choose}`).click();
   }
   return topics;
+}
+async function answerRound(pattern) {
+  const count = await page.locator('[aria-label^="Question "]').count();
+  for (let i = 0; i < count; i++) {
+    await page.locator(`[aria-label="Question ${i + 1}"]`).click();
+    const body = await page.locator('body').innerText();
+    const [bankQ] = (await q(`SELECT * FROM question_bank`)).filter((row) => body.includes(row.question));
+    assert.ok(bankQ, 'round question not found in the server bank');
+    assert.equal(bankQ.subject, 'Physics');
+    const opts = [];
+    for (let k = 0; k < bankQ.options.length; k++) opts.push((await page.getByTestId(`option-${k}`).innerText()).trim());
+    const correctText = bankQ.options[bankQ.correct_index];
+    await page.getByTestId(`option-${pattern[i] ? opts.indexOf(correctText) : opts.findIndex((o) => o !== correctText)}`).click();
+  }
+}
+async function eligibilityOf(title) {
+  const el = page.getByTestId(`eligibility-${title}`).first();
+  await el.waitFor({ timeout: 10000 });
+  return (await el.innerText()).trim();
+}
+async function setCountry(name) {
+  await tab('Profile');
+  await page.getByLabel('Edit profile').first().click();
+  await visible('Edit Profile');
+  await page.getByLabel('Search countries').fill(name);
+  await click(name);
+  await page.getByTestId('selected-country').getByText(new RegExp(name)).waitFor();
+  await click('SAVE');
+  await visible('Signed in as');
 }
 async function signUp(name, email, password) {
   await visible('Create an account');
@@ -275,7 +322,9 @@ try {
   assert.match(await page.getByTestId('result-focus').innerText(), /^30\.0/);
   assert.equal(await page.getByTestId('result-accuracy').innerText(), '80%');
   assert.equal(await page.getByTestId('result-session-score').innerText(), `${Number(sessA.session_score).toFixed(1)} / 100`);
-  assert.equal(await page.getByTestId('result-scholar-score').innerText(), Number(sessA.session_score).toFixed(1));
+  // Phase 3 evidence factor: one session counts 20% of performance.
+  assert.equal(await page.getByTestId('result-scholar-score').innerText(), Number(sessA.scholar_score_after).toFixed(1));
+  assert.equal(Number(sessA.scholar_score_after), Math.round(Number(sessA.session_score) * 0.2 * 10) / 10);
   assert.equal(await page.getByTestId('result-streak').innerText(), '1 day');
   pass(`Study flow: 25m recorded server-side for user A — Focus 30/30, Mastery ${sessA.mastery_component}/70, Session ${sessA.session_score}, Scholar 0 → ${sessA.scholar_score_after}, streak 1`);
 
@@ -364,8 +413,58 @@ try {
   assert.deepEqual(statsAfterD, statsBeforeD);
   pass('PROVE IT fail → end session: recorded as prove_it_failed, not counted in Scholar Score');
 
-  // ---------- Profile, persistence ----------
+  // ---------- Phase 3: real ranking, season, round, opportunities (user A) ----------
   await click('CONTINUE JOURNEY');
+  await visible('Studied Today');
+  await page.getByTestId('home-global-rank').getByText('#1').waitFor({ timeout: 10000 });
+  pass('Home shows the real global rank (#1 — the only ranked student)');
+
+  await tab('Opportunity');
+  await visible('Nigeria STEM Award');
+  assert.equal(await eligibilityOf('Nigeria STEM Award'), 'MAY BE ELIGIBLE');
+  assert.equal(await eligibilityOf('Season Qualifier Fellowship'), 'MAY BE ELIGIBLE');
+  const oppBody = await page.locator('body').innerText();
+  assert.ok(!oppBody.includes('SCHOLAR-FUNDED'), 'no opportunity is falsely shown as SCHOLAR-funded');
+
+  await setCountry('Nigeria');
+  assert.equal((await q(`SELECT country_code FROM student_profiles WHERE user_id = $1`, [userA.id]))[0].country_code, 'NG');
+  await tab('Opportunity');
+  await page.getByTestId('eligibility-Nigeria STEM Award').getByText('ELIGIBLE', { exact: true }).waitFor({ timeout: 10000 });
+  pass('Opportunity eligibility is computed by the server and updates from real profile data (country set → ELIGIBLE)');
+
+  await tab('Compete');
+  await visible('Your Performance');
+  await page.getByTestId('compete-national-rank').getByText('#1').waitFor({ timeout: 10000 });
+  assert.equal(await page.getByTestId('compete-global-rank').innerText(), '#1');
+  assert.equal(await page.getByTestId('season-status').innerText(), 'QUALIFYING');
+  await page.getByText('Ada Lovelace (You)', { exact: true }).first().waitFor();
+  pass('Compete: real global/national rank #1, season status QUALIFYING (field ≥ cutoff of 1)');
+
+  await click('ENTER ROUND');
+  await visible('Qualification Round');
+  await answerRound([true, true, true, true, false]);
+  await click('Submit round');
+  await visible('ROUND SUBMITTED');
+  const [entryA] = await q(`SELECT * FROM competition_entries WHERE user_id = $1`, [userA.id]);
+  assert.equal(entryA.status, 'submitted');
+  assert.equal(entryA.correct, 4);
+  assert.equal(await page.getByTestId('round-score').innerText(), Number(entryA.score).toFixed(1));
+  assert.equal(await page.getByTestId('round-rank').innerText(), 'Provisional rank #1 of 1');
+  await click('BACK TO COMPETE');
+  await page.getByTestId('round-result-1').waitFor({ timeout: 10000 });
+  pass(`Competition round graded server-side: 4/5 correct → score ${entryA.score}, provisional rank #1`);
+
+  await tab('Profile');
+  await click('Transcript');
+  await visible('SCHOLAR-Generated Academic Record');
+  assert.match(await page.getByTestId('record-round').first().innerText(), /^Score /);
+  const recordText = await page.locator('body').innerText();
+  assert.ok(recordText.includes('Not an official school transcript'));
+  assert.ok(recordText.includes('First Session') && recordText.includes('First Competition'), 'achievements shown in the record');
+  pass('Academic record shows competition results and server-awarded achievements, and is labelled as not an official transcript');
+
+  // ---------- Profile, persistence ----------
+  await tab('Home');
   await visible('Studied Today');
   await tab('Profile');
   await visible('Signed in as');
@@ -393,7 +492,9 @@ try {
   assert.equal(await page.getByTestId('home-studied-today').innerText(), '0s');
   assert.equal(await page.getByTestId('home-streak').innerText(), '0');
   const homeB = await page.locator('body').innerText();
-  assert.ok(homeB.includes('Grace Hopper') && !homeB.includes('Ada Lovelace'));
+  assert.ok(homeB.includes('Grace Hopper'));
+  // Ada may appear only as a public leaderboard entry (name, country, Scholar Score).
+  assert.ok(!homeB.includes('Ada Lovelace (You)') && !homeB.includes('ada@example.com'));
   await tab('Profile');
   await visible('Signed in as');
   await page.getByText('grace@example.com', { exact: true }).first().waitFor();
@@ -402,7 +503,8 @@ try {
   assert.ok(!profileB.includes('Electromagnetism'));
   await tab('Compete');
   await visible('Your Performance');
-  assert.ok((await page.locator('body').innerText()).includes('0 completed sessions'));
+  assert.ok((await page.locator('body').innerText()).includes('Complete an assessed study session to be ranked.'));
+  assert.equal(await page.getByTestId('compete-global-rank').innerText(), '—');
   pass("User B sees a clean record: none of user A's sessions, scores, streak or mastery");
 
   // ---------- Direct API attacks as USER B ----------
@@ -437,6 +539,70 @@ try {
   assert.deepEqual([Number(bStats.scholar_score), bStats.streak, bStats.total_sessions], [0, 0, 0]);
   pass("Direct API as user B: cannot read A's sessions, edit A's profile, set is_pro/scores/streak, insert sessions, edit the leaderboard, read answer keys, or record A's run");
 
+  // Phase 3 private tables and admin functions are not reachable either.
+  assert.equal((await api('GET', '/rest/v1/competition_entries?select=*', { token: tokenB })).status, 403);
+  assert.equal((await api('GET', '/rest/v1/friendships?select=*', { token: tokenB })).status, 403);
+  const selfQualify = await api('POST', '/rest/v1/season_qualifications', {
+    token: tokenB,
+    body: { season_id: seasonRow.id, user_id: userB.id, final_rank: 1, field_size: 1, final_scholar_score: 100, status: 'qualified' },
+  });
+  assert.equal(selfQualify.status, 403);
+  const finalizeAttempt = await api('POST', '/rest/v1/rpc/finalize_competition_season', { token: tokenB, body: { p_season_id: seasonRow.id } });
+  assert.equal(finalizeAttempt.status, 403);
+  const lb = JSON.parse((await api('POST', '/rest/v1/rpc/get_leaderboard', { token: tokenB, body: { p_scope: 'global', p_limit: 10 } })).text);
+  assert.deepEqual(Object.keys(lb[0]).sort(), ['country', 'country_code', 'display_name', 'is_me', 'rank', 'scholar_score', 'sessions']);
+  assert.ok(!JSON.stringify(lb).includes(userA.id) && !JSON.stringify(lb).includes('ada@example.com'));
+  pass('User B cannot read competition entries or friendships, self-qualify, finalize a season, and leaderboards expose no ids or emails');
+
+  // ---------- User B: country, friend request, a separate study session ----------
+  await setCountry('Nigeria');
+  await click('Friends');
+  const [codeA] = await q(`SELECT friend_code FROM student_profiles WHERE user_id = $1`, [userA.id]);
+  await page.getByLabel('Friend code').fill(codeA.friend_code);
+  await click('ADD');
+  await visible('Friend request sent.');
+
+  await studyHome();
+  await click('Physics');
+  await visible('Mechanics');
+  await click('Mechanics');
+  await click('START STUDY SESSION');
+  await page.getByTestId('session-timer').waitFor();
+  await advance(1500);
+  await visible('Skip break — start assessment');
+  await advance(300);
+  await visible('Assessment');
+  await answerAll([true, false, false, false, false], 'Physics');
+  await click('Submit');
+  await visible('SESSION COMPLETE');
+  const [sessB1] = await q(`SELECT * FROM study_sessions WHERE user_id = $1`, [userB.id]);
+  assert.equal(sessB1.actual_duration_sec, 1500);
+  await click('CONTINUE JOURNEY');
+  await visible('Studied Today');
+  await tab('Compete');
+  await visible('Your Performance');
+  await page.getByTestId('compete-global-rank').getByText('#2').waitFor({ timeout: 10000 });
+  assert.equal(await page.getByTestId('compete-national-rank').innerText(), '#2');
+  assert.equal(await page.getByTestId('season-status').innerText(), 'NOT QUALIFYING YET');
+  const boardB = await page.locator('body').innerText();
+  assert.ok(boardB.indexOf('Ada Lovelace') < boardB.indexOf('Grace Hopper (You)'), 'A ranks above B');
+  const [histA] = await q(`SELECT count(*)::int AS n FROM study_sessions WHERE user_id = $1`, [userA.id]);
+  assert.equal(histA.n, 4, "B's study did not touch A's history");
+  pass('User B: separate study and score → global/national #2, NOT QUALIFYING YET (outside the Top-1 cutoff); A still #1');
+
+  // ---------- Administrator closes and finalizes the season ----------
+  await db.query(`UPDATE competition_seasons SET ends_at = now() - interval '1 second' WHERE id = $1`, [seasonRow.id]);
+  const finalized = (await db.query(`SELECT public.finalize_competition_season($1) AS r`, [seasonRow.id])).rows[0].r;
+  assert.deepEqual(finalized, { field_size: 2, qualified: 1 });
+  await page.reload();
+  await visible('Your Performance');
+  await page.getByTestId('season-status').getByText('NOT QUALIFIED THIS SEASON').waitFor({ timeout: 10000 });
+  await visible('EXPLORE OPPORTUNITIES');
+  await tab('Opportunity');
+  await visible('Season Qualifier Fellowship');
+  assert.equal(await eligibilityOf('Season Qualifier Fellowship'), 'NOT ELIGIBLE');
+  pass('After finalization B is NOT QUALIFIED, is pointed to opportunities, and the qualifier-only fellowship is NOT ELIGIBLE');
+
   // ---------- Back to USER A ----------
   await tab('Profile');
   await click('SIGN OUT');
@@ -450,6 +616,28 @@ try {
   const [countA] = await q(`SELECT count(*)::int AS n FROM study_sessions WHERE user_id = $1`, [userA.id]);
   assert.equal(countA.n, 4);
   pass('Wrong password is rejected with a visible error; user A signs back in to their own record (streak 2)');
+
+  await tab('Compete');
+  await visible('Your Performance');
+  await page.getByTestId('season-status').getByText('QUALIFIED').waitFor({ timeout: 10000 });
+  await tab('Opportunity');
+  await visible('Season Qualifier Fellowship');
+  assert.equal(await eligibilityOf('Season Qualifier Fellowship'), 'ELIGIBLE');
+  await tab('Profile');
+  await click('Transcript');
+  await page.getByTestId('record-qualification').first().getByText(/^QUALIFIED/).waitFor({ timeout: 10000 });
+  pass('User A: QUALIFIED (server-finalized), qualifier fellowship now ELIGIBLE, qualification in the academic record');
+
+  await click('Friends');
+  await visible('Grace Hopper');
+  await click('ACCEPT');
+  await visible('You and Grace Hopper are now friends.');
+  await tab('Compete');
+  await visible('Your Performance');
+  await page.getByLabel('Friends leaderboard').click();
+  await page.getByTestId('board-friends-count').getByText('You and 1 friend').waitFor({ timeout: 10000 });
+  assert.ok((await page.locator('body').innerText()).includes('Grace Hopper'));
+  pass('Friend request accepted; the friends leaderboard shows A and B');
 
   // ---------- Expired / revoked session ----------
   assert.deepEqual(pageErrors, [], 'no page errors during the normal flows');

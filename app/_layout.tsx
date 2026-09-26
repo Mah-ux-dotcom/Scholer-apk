@@ -55,6 +55,8 @@ function RootNavigator() {
         <Stack.Screen name="assessment" options={{ gestureEnabled: false }} />
         <Stack.Screen name="results" />
         <Stack.Screen name="pro" />
+        <Stack.Screen name="round" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="edit-profile" />
       </Stack.Protected>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="sign-in" />

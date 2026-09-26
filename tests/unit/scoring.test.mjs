@@ -27,13 +27,19 @@ test('mastery and 30/70 session score', () => {
   assert.equal(S.calculateSessionScore(40, 90), 100);
 });
 
-test('Scholar Score is a recency-weighted mean that cannot be inflated by repetition', () => {
+test('Scholar Score = recency-weighted performance × evidence (full credit from 5 sessions)', () => {
   assert.equal(S.calculateScholarScore([]), 0);
-  assert.equal(S.calculateScholarScore([mk(80)]), 80);
-  assert.equal(S.calculateScholarScore([mk(80), mk(60)]), Math.round(((80 + 0.85 * 60) / 1.85) * 10) / 10);
-  assert.equal(S.calculateScholarScore(Array.from({ length: 30 }, () => mk(70))), 70);
-  const sum = S.calculatePerformanceSummary([mk(90), mk(50)]);
-  assert.ok(Math.abs(sum.scholarScore - (sum.focusScore + sum.masteryScore)) <= 0.11);
+  assert.equal(S.calculateScholarScore([mk(80)]), 16, 'one session counts 20%');
+  assert.equal(S.calculateScholarScore([mk(80), mk(80)]), 32);
+  assert.equal(S.calculateScholarScore(Array.from({ length: 5 }, () => mk(80))), 80);
+  const two = ((80 + 0.85 * 60) / 1.85) * 0.4;
+  assert.equal(S.calculateScholarScore([mk(80), mk(60)]), Math.round(two * 10) / 10);
+  assert.equal(S.calculateScholarScore(Array.from({ length: 30 }, () => mk(70))), 70, 'repetition cannot inflate');
+  assert.deepEqual([S.evidenceFactor(0), S.evidenceFactor(3), S.evidenceFactor(9)], [0, 0.6, 1]);
+  const sum = S.calculatePerformanceSummary(Array.from({ length: 6 }, (_, i) => mk(i % 2 ? 90 : 50)));
+  assert.equal(sum.evidenceSessions, 5);
+  assert.equal(sum.scholarScore, sum.performanceScore);
+  assert.ok(Math.abs(sum.performanceScore - (sum.focusScore + sum.masteryScore)) <= 0.11);
 });
 
 test('streak rules on local calendar dates', () => {

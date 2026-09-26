@@ -17,30 +17,55 @@ import {
   Target,
   ArrowRight,
   Flame,
-  Brain,
   TrendingUp,
+  ChevronRight,
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
 import { useAsyncData } from '@/lib/useAsyncData';
 import { Card, SectionHeader, Badge, ErrorState } from '@/components/ui';
+import type {
+  CompetitionRound,
+  LeaderboardRow,
+  LeaderboardScope,
+  RoundLeaderboardRow,
+  Season,
+  Standing,
+} from '@/lib/types';
 
-type Tab = 'global' | 'national' | 'friends';
+const PHASE_BADGE: Record<string, { label: string; bg: string; color: string }> = {
+  active: { label: 'ACTIVE', bg: Colors.success[100], color: Colors.success[700] },
+  upcoming: { label: 'UPCOMING', bg: Colors.primary[50], color: Colors.primary[700] },
+  ended: { label: 'ENDED', bg: Colors.neutral[100], color: Colors.neutral[600] },
+  finalized: { label: 'RESULTS FINAL', bg: Colors.neutral[100], color: Colors.neutral[600] },
+  cancelled: { label: 'CANCELLED', bg: Colors.error[100], color: Colors.error[700] },
+};
+
+const formatDate = (iso: string) =>
+  new Date(iso).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+
+const rankText = (rank: number | null, field: number | null) =>
+  rank ? `#${rank.toLocaleString()}${field ? ` of ${field.toLocaleString()}` : ''}` : '—';
 
 export default function CompeteScreen() {
   const router = useRouter();
   const data = useStudentData();
-  const [activeTab, setActiveTab] = useState<Tab>('global');
+  const [activeTab, setActiveTab] = useState<LeaderboardScope>('global');
+  const [roundResults, setRoundResults] = useState<Record<string, RoundLeaderboardRow[] | string>>({});
+
   const query = useAsyncData(async () => {
-    const [profile, global, national, friends, competitions, compResults] = await Promise.all([
-      data.getProfile(),
-      data.getLeaderboard('global'),
-      data.getLeaderboard('national'),
-      data.getFriends(),
-      data.getCompetitions(),
-      data.getCompetitionResults(),
+    const settle = <T,>(p: Promise<T>) =>
+      p.then((value) => ({ value, error: null as string | null })).catch((e: unknown) => ({
+        value: null as T | null,
+        error: e instanceof Error ? e.message : String(e),
+      }));
+    const [overview, global, national, friends] = await Promise.all([
+      data.getCompetitionOverview(),
+      settle(data.getLeaderboard('global')),
+      settle(data.getLeaderboard('national')),
+      settle(data.getLeaderboard('friends')),
     ]);
-    return { profile, global, national, friends, competitions, compResults };
+    return { overview, boards: { global, national, friends } };
   });
 
   if (!query.data) {
@@ -55,16 +80,25 @@ export default function CompeteScreen() {
     );
   }
 
-  const { profile, friends, competitions, compResults } = query.data;
-  // Demo leaderboard only: the seeded "current student" row is excluded so demo
-  // data is never presented as the student's real rank (real ranking: Phase 3).
-  const entries = (activeTab === 'national' ? query.data.national : query.data.global).filter(
-    (e) => !e.is_current_student,
-  );
-  const topThree = entries.slice(0, 3);
-  const restEntries = entries.slice(3);
-  const currentComp = competitions[0];
-  const currentResult = compResults[0];
+  const { overview, boards } = query.data;
+  const { standing, season, rounds } = overview;
+  const board = boards[activeTab];
+  const rows = board.value ?? [];
+  const topThree = rows.slice(0, 3);
+  const restRows = rows.slice(3);
+
+  const toggleRoundResults = async (roundId: string) => {
+    if (roundResults[roundId]) {
+      setRoundResults(({ [roundId]: _removed, ...rest }) => rest);
+      return;
+    }
+    try {
+      const results = await data.getRoundLeaderboard(roundId);
+      setRoundResults((prev) => ({ ...prev, [roundId]: results }));
+    } catch (e) {
+      setRoundResults((prev) => ({ ...prev, [roundId]: e instanceof Error ? e.message : String(e) }));
+    }
+  };
 
   return (
     <ScrollView
@@ -75,226 +109,133 @@ export default function CompeteScreen() {
     >
       {query.error ? <ErrorState compact message={query.error.message} onRetry={query.reload} /> : null}
       <Text style={styles.pageTitle}>Compete</Text>
-      <Text style={styles.pageSubtitle}>
-        Your ranking will reflect demonstrated academic performance
-      </Text>
+      <Text style={styles.pageSubtitle}>Rankings reflect demonstrated academic performance</Text>
 
-      <View style={styles.performanceCard}>
-        <View style={styles.performanceHeader}>
-          <Text style={styles.performanceTitle}>Your Performance</Text>
-          <Badge label="YOUR REAL DATA" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
-        </View>
-        <View style={styles.performanceRow}>
-          <View style={styles.performanceItem}>
-            <TrendingUp size={16} color={Colors.primary[500]} strokeWidth={2} />
-            <Text style={styles.performanceValue}>{profile.scholarScore.toFixed(1)}</Text>
-            <Text style={styles.performanceLabel}>Scholar</Text>
-          </View>
-          <View style={styles.performanceItem}>
-            <Target size={16} color={Colors.success[500]} strokeWidth={2} />
-            <Text style={styles.performanceValue}>{profile.focusScore.toFixed(1)}</Text>
-            <Text style={styles.performanceLabel}>Focus /30</Text>
-          </View>
-          <View style={styles.performanceItem}>
-            <Brain size={16} color={Colors.accent[500]} strokeWidth={2} />
-            <Text style={styles.performanceValue}>{profile.masteryScore.toFixed(1)}</Text>
-            <Text style={styles.performanceLabel}>Mastery /70</Text>
-          </View>
-          <View style={styles.performanceItem}>
-            <Flame size={16} color={Colors.warning[500]} strokeWidth={2} />
-            <Text style={styles.performanceValue}>{profile.streak}</Text>
-            <Text style={styles.performanceLabel}>Streak</Text>
+      <PerformanceCard standing={standing} onEditProfile={() => router.push('/edit-profile')} />
+
+      {season ? (
+        <SeasonCard
+          season={season}
+          rounds={rounds}
+          onOpportunities={() => router.push('/opportunities')}
+        />
+      ) : (
+        <View style={styles.competitionCard}>
+          <View style={styles.competitionHeader}>
+            <View style={styles.competitionIcon}>
+              <Trophy size={20} color={Colors.warning[500]} strokeWidth={2} />
+            </View>
+            <View style={styles.competitionInfo}>
+              <Text style={styles.competitionName}>No competition season yet</Text>
+              <Text style={styles.competitionSeason}>
+                Your Scholar Score and rankings still update as you study. Seasons appear here when they open.
+              </Text>
+            </View>
           </View>
         </View>
-        <Text style={styles.performanceNote}>
-          {profile.totalSessions} completed {profile.totalSessions === 1 ? 'session' : 'sessions'} · Your
-          global rank will appear when live rankings launch.
-        </Text>
+      )}
+
+      {rounds.length > 0 ? (
+        <View style={styles.sectionBlock}>
+          <SectionHeader title="Competition Rounds" subtitle="Graded on the server. Purchases never affect results." />
+          {rounds.map((round) => (
+            <RoundCard
+              key={round.id}
+              round={round}
+              results={roundResults[round.id]}
+              onEnter={() => router.push(`/round?roundId=${encodeURIComponent(round.id)}`)}
+              onToggleResults={() => toggleRoundResults(round.id)}
+            />
+          ))}
+        </View>
+      ) : null}
+
+      <SectionHeader title="Leaderboard" subtitle="Real students ranked by Scholar Score" />
+      <View style={styles.tabContainer}>
+        {(
+          [
+            { id: 'global', label: 'Global', Icon: Globe },
+            { id: 'national', label: 'National', Icon: Flag },
+            { id: 'friends', label: 'Friends', Icon: Users },
+          ] as const
+        ).map(({ id, label, Icon }) => (
+          <TouchableOpacity
+            key={id}
+            style={[styles.tab, activeTab === id && styles.tabActive]}
+            onPress={() => setActiveTab(id)}
+            accessibilityRole="button"
+            accessibilityLabel={`${label} leaderboard`}
+          >
+            <Icon size={16} color={activeTab === id ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
+            <Text style={[styles.tabText, activeTab === id && styles.tabTextActive]}>{label}</Text>
+          </TouchableOpacity>
+        ))}
       </View>
 
-      <View style={styles.competitionCard}>
-        <View style={styles.competitionHeader}>
-          <View style={styles.competitionIcon}>
-            <Trophy size={20} color={Colors.warning[500]} strokeWidth={2} />
-          </View>
-          <View style={styles.competitionInfo}>
-            <Text style={styles.competitionName}>{currentComp?.name || 'Global Scholar Competition'}</Text>
-            <Text style={styles.competitionSeason}>{currentComp?.season}</Text>
-          </View>
-          <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-        </View>
-
-        <View style={styles.funnelContainer}>
-          <View style={styles.funnelStep}>
-            <View style={styles.funnelCircle}>
-              <Users size={14} color={Colors.primary[600]} strokeWidth={2} />
-            </View>
-            <Text style={styles.funnelLabel}>All Students</Text>
-            <Text style={styles.funnelValue}>
-              {(currentComp?.total_participants || 154200).toLocaleString()}
-            </Text>
-          </View>
-          <View style={styles.funnelConnector} />
-          <View style={styles.funnelStep}>
-            <View style={[styles.funnelCircle, { backgroundColor: Colors.accent[100] }]}>
-              <Target size={14} color={Colors.accent[600]} strokeWidth={2} />
-            </View>
-            <Text style={styles.funnelLabel}>Top Qualifiers</Text>
-            <Text style={styles.funnelValue}>
-              {(currentComp?.qualification_pool || 5000).toLocaleString()}
-            </Text>
-          </View>
-          <View style={styles.funnelConnector} />
-          <View style={styles.funnelStep}>
-            <View style={[styles.funnelCircle, { backgroundColor: Colors.warning[100] }]}>
-              <Trophy size={14} color={Colors.warning[600]} strokeWidth={2} />
-            </View>
-            <Text style={styles.funnelLabel}>Final Candidates</Text>
-            <Text style={styles.funnelValue}>Partner Selected</Text>
-          </View>
-        </View>
-
-        {currentResult ? (
-          <View style={styles.yourStatus}>
-            <Text style={styles.yourStatusLabel}>Sample position (demo)</Text>
-            <Text style={styles.yourStatusRank}>
-              #{currentResult.rank.toLocaleString()}
-            </Text>
-            {currentResult.qualified ? (
-              <Badge label="QUALIFIED" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
-            ) : (
-              <Badge label="NOT QUALIFIED" backgroundColor={Colors.neutral[100]} color={Colors.neutral[500]} />
-            )}
-          </View>
-        ) : null}
-
-        {currentResult && !currentResult.qualified ? (
-          <View style={styles.notQualifiedCard}>
-            <Text style={styles.notQualifiedTitle}>
-              Demo example: a student who doesn't qualify for this season's competition.
-            </Text>
-            <Text style={styles.notQualifiedSubtitle}>
-              Your journey continues.
-            </Text>
-            <TouchableOpacity
-              style={styles.notQualifiedButton}
-              onPress={() => router.push('/opportunities')}
-              activeOpacity={0.85}
-            >
-              <Text style={styles.notQualifiedButtonText}>VIEW EXTERNAL OPPORTUNITIES</Text>
+      {board.error ? (
+        <View style={styles.emptyBoard}>
+          <Text style={styles.emptyBoardText}>{board.error}</Text>
+          {activeTab === 'national' ? (
+            <TouchableOpacity style={styles.notQualifiedButton} onPress={() => router.push('/edit-profile')}>
+              <Text style={styles.notQualifiedButtonText}>SET YOUR COUNTRY</Text>
               <ArrowRight size={16} color={Colors.primary[600]} strokeWidth={2.5} />
             </TouchableOpacity>
-          </View>
-        ) : null}
-      </View>
-
-      <SectionHeader title="Demo Leaderboard" subtitle="Sample data — not live rankings" />
-
-      <View style={styles.tabContainer}>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'global' && styles.tabActive]}
-          onPress={() => setActiveTab('global')}
-        >
-          <Globe size={16} color={activeTab === 'global' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, activeTab === 'global' && styles.tabTextActive]}>Global</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'national' && styles.tabActive]}
-          onPress={() => setActiveTab('national')}
-        >
-          <Flag size={16} color={activeTab === 'national' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, activeTab === 'national' && styles.tabTextActive]}>National</Text>
-        </TouchableOpacity>
-        <TouchableOpacity
-          style={[styles.tab, activeTab === 'friends' && styles.tabActive]}
-          onPress={() => setActiveTab('friends')}
-        >
-          <Users size={16} color={activeTab === 'friends' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
-          <Text style={[styles.tabText, activeTab === 'friends' && styles.tabTextActive]}>Friends</Text>
-        </TouchableOpacity>
-      </View>
-
-      {activeTab === 'friends' ? (
-        <View style={styles.friendsList}>
-          {friends.length === 0 ? (
-            <Text style={styles.loadingText}>No friends yet.</Text>
           ) : null}
-          {friends.map((friend, i) => (
-            <View key={friend.id} style={styles.leaderboardRow}>
-              <View style={styles.rankContainer}>
-                <Text style={styles.rankNumber}>{i + 1}</Text>
-              </View>
-              <View style={styles.leaderboardInfo}>
-                <Text style={styles.leaderboardName}>{friend.name}</Text>
-                <Text style={styles.leaderboardCountry}>
-                  {countryCodeToEmoji(friend.country_code || '')} {friend.country} · {friend.streak} day streak
-                </Text>
-              </View>
-              <View style={styles.leaderboardRight}>
-                <Text style={styles.leaderboardScore}>
-                  {Number(friend.scholar_score).toFixed(1)}
-                </Text>
-                {friend.status === 'pending' ? (
-                  <Badge label="PENDING" size="sm" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-                ) : null}
-              </View>
-            </View>
-          ))}
+        </View>
+      ) : rows.length === 0 || (activeTab === 'friends' && rows.length === 1) ? (
+        <View style={styles.emptyBoard}>
+          <Text style={styles.emptyBoardText}>
+            {activeTab === 'friends'
+              ? 'Add friends from your profile to compare progress.'
+              : 'No students are ranked yet. Complete an assessed session to appear here.'}
+          </Text>
         </View>
       ) : (
         <>
+          <Text style={styles.fieldNote} testID={`board-${activeTab}-count`}>
+            {activeTab === 'friends'
+              ? `You and ${rows.length - 1} friend${rows.length === 2 ? '' : 's'}`
+              : `${(activeTab === 'global' ? standing.global_field : standing.national_field ?? rows.length).toLocaleString()} ranked student${
+                  (activeTab === 'global' ? standing.global_field : standing.national_field) === 1 ? '' : 's'
+                }`}
+          </Text>
           {topThree.length > 0 ? (
             <View style={styles.podiumContainer}>
               {topThree.map((entry, i) => (
                 <View
-                  key={entry.id}
+                  key={`${entry.rank}-${entry.display_name}`}
                   style={[
                     styles.podiumBlock,
                     i === 0 && styles.podiumFirst,
                     i === 1 && styles.podiumSecond,
                     i === 2 && styles.podiumThird,
+                    entry.is_me && styles.podiumMe,
                   ]}
                 >
-                  <Text style={styles.podiumEmoji}>
-                    {i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}
-                  </Text>
+                  <Text style={styles.podiumEmoji}>{i === 0 ? '🥇' : i === 1 ? '🥈' : '🥉'}</Text>
                   <Text style={styles.podiumName} numberOfLines={1}>
-                    {entry.student_name}
+                    {entry.display_name}
+                    {entry.is_me ? ' (You)' : ''}
                   </Text>
-                  <Text style={styles.podiumScore}>
-                    {Number(entry.scholar_score).toFixed(1)}
-                  </Text>
+                  <Text style={styles.podiumScore}>{Number(entry.scholar_score).toFixed(1)}</Text>
                 </View>
               ))}
             </View>
           ) : null}
-
-          <Card padding={Spacing.sm} style={styles.leaderboardCard}>
-            {restEntries.map((entry, i) => {
-              const rank = i + 4;
-              return (
-                <View key={entry.id} style={styles.leaderboardRow}>
-                  <View style={styles.rankContainer}>
-                    <Text style={styles.rankNumber}>{rank}</Text>
-                  </View>
-                  <View style={styles.leaderboardInfo}>
-                    <Text style={styles.leaderboardName}>{entry.student_name}</Text>
-                    <Text style={styles.leaderboardCountry}>
-                      {countryCodeToEmoji(entry.country_code || '')} {entry.country}
-                    </Text>
-                  </View>
-                  <Text style={styles.leaderboardScore}>{Number(entry.scholar_score).toFixed(1)}</Text>
-                </View>
-              );
-            })}
-          </Card>
+          {restRows.length > 0 ? (
+            <Card padding={Spacing.sm} style={styles.leaderboardCard}>
+              {restRows.map((entry) => (
+                <LeaderboardLine key={`${entry.rank}-${entry.display_name}`} entry={entry} />
+              ))}
+            </Card>
+          ) : null}
         </>
       )}
 
       <View style={styles.trustNote}>
         <Text style={styles.trustNoteText}>
-          Leaderboard entries above are demo data. Rankings will be evidence-based — purchasing
-          cannot buy rank or points.
+          Rankings come only from server-recorded study sessions and assessments. Purchases, Pro and social activity
+          never change your rank.
         </Text>
       </View>
 
@@ -303,13 +244,294 @@ export default function CompeteScreen() {
   );
 }
 
-function countryCodeToEmoji(code: string): string {
+function PerformanceCard({ standing, onEditProfile }: { standing: Standing; onEditProfile: () => void }) {
+  const evidenceShort = standing.evidence_sessions < standing.evidence_required;
+  return (
+    <View style={styles.performanceCard}>
+      <View style={styles.performanceHeader}>
+        <Text style={styles.performanceTitle}>Your Performance</Text>
+        <Badge label="YOUR REAL DATA" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
+      </View>
+      <View style={styles.performanceRow}>
+        <View style={styles.performanceItem}>
+          <TrendingUp size={16} color={Colors.primary[500]} strokeWidth={2} />
+          <Text style={styles.performanceValue} testID="compete-scholar-score">
+            {Number(standing.scholar_score).toFixed(1)}
+          </Text>
+          <Text style={styles.performanceLabel}>Scholar Score</Text>
+        </View>
+        <View style={styles.performanceItem}>
+          <Globe size={16} color={Colors.primary[600]} strokeWidth={2} />
+          <Text style={styles.performanceValue} testID="compete-global-rank">
+            {standing.global_rank ? `#${standing.global_rank.toLocaleString()}` : '—'}
+          </Text>
+          <Text style={styles.performanceLabel}>Global Rank</Text>
+        </View>
+        <View style={styles.performanceItem}>
+          <Flag size={16} color={Colors.accent[500]} strokeWidth={2} />
+          <Text style={styles.performanceValue} testID="compete-national-rank">
+            {standing.national_rank ? `#${standing.national_rank.toLocaleString()}` : '—'}
+          </Text>
+          <Text style={styles.performanceLabel}>National Rank</Text>
+        </View>
+      </View>
+      <Text style={styles.performanceNote}>
+        {standing.ranked
+          ? `Global ${rankText(standing.global_rank, standing.global_field)}` +
+            (standing.national_rank ? ` · National ${rankText(standing.national_rank, standing.national_field)}` : '')
+          : standing.not_ranked_reason ?? 'Not ranked yet.'}
+      </Text>
+      {evidenceShort ? (
+        <Text style={styles.performanceNote}>
+          Evidence: {standing.evidence_sessions} of {standing.evidence_required} sessions. Your Scholar Score counts in
+          full after {standing.evidence_required} assessed sessions (performance so far:{' '}
+          {Number(standing.performance_score).toFixed(1)}).
+        </Text>
+      ) : null}
+      {!standing.country_code ? (
+        <TouchableOpacity onPress={onEditProfile}>
+          <Text style={styles.linkText}>Set your country to join the national leaderboard</Text>
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+const STATUS_COPY: Record<string, (s: Season) => { title: string; body: string; tone: 'good' | 'neutral' | 'warn' }> = {
+  qualifying: (s) => ({
+    title: 'QUALIFYING',
+    body: `You are inside the Top ${s.qualification_cutoff_rank.toLocaleString()} (${rankText(s.my.season_rank, s.my.field_size)}). Final qualification is decided when the season ends.`,
+    tone: 'good',
+  }),
+  outside_cutoff: (s) => ({
+    title: 'NOT QUALIFYING YET',
+    body: `${rankText(s.my.season_rank, s.my.field_size)} · ${Number(s.my.points_to_cutoff ?? 0).toFixed(1)} Scholar Score points to reach the Top ${s.qualification_cutoff_rank.toLocaleString()}.`,
+    tone: 'warn',
+  }),
+  forming: (s) => ({
+    title: 'COMPETITION FORMING',
+    body: `${(s.my.field_size ?? 0).toLocaleString()} student${s.my.field_size === 1 ? ' is' : 's are'} ranked so far — fewer than the ${s.qualification_cutoff_rank.toLocaleString()} qualifying places, so no cutoff applies yet. Keep building your record.`,
+    tone: 'neutral',
+  }),
+  building_eligibility: (s) => ({ title: 'BUILDING ELIGIBILITY', body: s.my.reason ?? '', tone: 'neutral' }),
+  below_minimum: (s) => ({ title: 'BELOW MINIMUM SCORE', body: s.my.reason ?? '', tone: 'warn' }),
+  not_eligible: (s) => ({ title: 'NOT ELIGIBLE', body: s.my.reason ?? '', tone: 'warn' }),
+  upcoming: (s) => ({ title: 'STARTS SOON', body: `This season opens on ${formatDate(s.starts_at)}.`, tone: 'neutral' }),
+  awaiting_results: () => ({ title: 'AWAITING RESULTS', body: 'The season has ended. Qualification results are being finalized.', tone: 'neutral' }),
+  qualified: (s) => ({
+    title: 'QUALIFIED',
+    body: `You qualified for the next competition stage (${rankText(s.my.season_rank, s.my.field_size)}). Qualifying is not the same as being selected for or awarded an opportunity.`,
+    tone: 'good',
+  }),
+  not_qualified: () => ({
+    title: 'NOT QUALIFIED THIS SEASON',
+    body: 'Your academic record stays with you. Keep improving your Scholar Score for future seasons and explore opportunities you may be eligible for.',
+    tone: 'neutral',
+  }),
+  did_not_participate: () => ({ title: 'DID NOT TAKE PART', body: 'You were not ranked in this season. Future seasons are open to you.', tone: 'neutral' }),
+  cancelled: () => ({ title: 'CANCELLED', body: 'This season was cancelled.', tone: 'neutral' }),
+};
+
+function SeasonCard({
+  season,
+  rounds,
+  onOpportunities,
+}: {
+  season: Season;
+  rounds: CompetitionRound[];
+  onOpportunities: () => void;
+}) {
+  const phase = PHASE_BADGE[season.phase] ?? PHASE_BADGE.active;
+  const copy = (STATUS_COPY[season.my.status] ?? STATUS_COPY.forming)(season);
+  const toneStyle =
+    copy.tone === 'good' ? styles.statusGood : copy.tone === 'warn' ? styles.statusWarn : styles.statusNeutral;
+  const nextRound = rounds.find((r) => r.phase === 'active' || r.phase === 'upcoming');
+  const showSupport = ['not_qualified', 'outside_cutoff', 'below_minimum', 'did_not_participate'].includes(season.my.status);
+
+  return (
+    <View style={styles.competitionCard} testID="season-card">
+      <View style={styles.competitionHeader}>
+        <View style={styles.competitionIcon}>
+          <Trophy size={20} color={Colors.warning[500]} strokeWidth={2} />
+        </View>
+        <View style={styles.competitionInfo}>
+          <Text style={styles.competitionName}>{season.name}</Text>
+          <Text style={styles.competitionSeason}>
+            {formatDate(season.starts_at)} – {formatDate(season.ends_at)}
+          </Text>
+        </View>
+        <View style={styles.badgeColumn}>
+          <Badge label={phase.label} backgroundColor={phase.bg} color={phase.color} />
+          {season.is_demo ? (
+            <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
+          ) : null}
+        </View>
+      </View>
+      {season.description ? <Text style={styles.seasonDescription}>{season.description}</Text> : null}
+
+      <View style={[styles.statusBox, toneStyle]}>
+        <Text style={styles.statusTitle} testID="season-status">
+          {copy.title}
+        </Text>
+        <Text style={styles.statusBody}>{copy.body}</Text>
+      </View>
+
+      <View style={styles.funnelContainer}>
+        <View style={styles.funnelStep}>
+          <View style={styles.funnelCircle}>
+            <Users size={14} color={Colors.primary[600]} strokeWidth={2} />
+          </View>
+          <Text style={styles.funnelLabel}>Season rankings</Text>
+          <Text style={styles.funnelValue}>{(season.my.field_size ?? 0).toLocaleString()} ranked</Text>
+        </View>
+        <View style={styles.funnelConnector} />
+        <View style={styles.funnelStep}>
+          <View style={[styles.funnelCircle, { backgroundColor: Colors.accent[100] }]}>
+            <Target size={14} color={Colors.accent[600]} strokeWidth={2} />
+          </View>
+          <Text style={styles.funnelLabel}>Qualifiers</Text>
+          <Text style={styles.funnelValue}>Top {season.qualification_cutoff_rank.toLocaleString()}</Text>
+        </View>
+        <View style={styles.funnelConnector} />
+        <View style={styles.funnelStep}>
+          <View style={[styles.funnelCircle, { backgroundColor: Colors.warning[100] }]}>
+            <Trophy size={14} color={Colors.warning[600]} strokeWidth={2} />
+          </View>
+          <Text style={styles.funnelLabel}>Rounds</Text>
+          <Text style={styles.funnelValue}>
+            {rounds.length > 0 ? `${rounds.length} stage${rounds.length === 1 ? '' : 's'}` : 'To be announced'}
+          </Text>
+        </View>
+      </View>
+
+      <Text style={styles.nextStage}>
+        {nextRound
+          ? `Next stage: ${nextRound.name} (${nextRound.phase === 'active' ? 'open now' : `opens ${formatDate(nextRound.starts_at)}`})`
+          : `Rankings need at least ${season.min_season_sessions} completed session${season.min_season_sessions === 1 ? '' : 's'} this season.`}
+      </Text>
+      <Text style={styles.seasonFootnote}>
+        Qualifiers go on to further competition and screening. Top performers may be matched to eligible opportunities
+        — qualifying does not guarantee funding or selection.
+      </Text>
+
+      {showSupport ? (
+        <TouchableOpacity style={styles.notQualifiedButton} onPress={onOpportunities} activeOpacity={0.85}>
+          <Text style={styles.notQualifiedButtonText}>EXPLORE OPPORTUNITIES</Text>
+          <ArrowRight size={16} color={Colors.primary[600]} strokeWidth={2.5} />
+        </TouchableOpacity>
+      ) : null}
+    </View>
+  );
+}
+
+const ENTRY_RULE_TEXT: Record<CompetitionRound['entry_rule'], string> = {
+  season_eligible: 'Open to students ranked this season',
+  season_qualified: 'Season qualifiers only',
+  advanced_from_previous: 'Students who advanced from the previous round',
+};
+
+function RoundCard({
+  round,
+  results,
+  onEnter,
+  onToggleResults,
+}: {
+  round: CompetitionRound;
+  results: RoundLeaderboardRow[] | string | undefined;
+  onEnter: () => void;
+  onToggleResults: () => void;
+}) {
+  const phase = PHASE_BADGE[round.phase] ?? PHASE_BADGE.active;
+  const entry = round.my_entry;
+  const inProgress = entry?.status === 'in_progress';
+  return (
+    <Card padding={Spacing.md} style={styles.roundCard}>
+      <View style={styles.roundHeader}>
+        <Text style={styles.roundName}>{round.name}</Text>
+        <Badge label={phase.label} backgroundColor={phase.bg} color={phase.color} />
+      </View>
+      <Text style={styles.roundMeta}>
+        {ENTRY_RULE_TEXT[round.entry_rule]} · {round.question_count} questions · {Math.round(round.time_limit_sec / 60)} min
+        {round.subject ? ` · ${round.subject}` : ''}
+      </Text>
+      <Text style={styles.roundMeta}>
+        {formatDate(round.starts_at)} – {formatDate(round.ends_at)} · {round.participants} submitted
+        {round.advance_top_n ? ` · Top ${round.advance_top_n} advance` : ''}
+      </Text>
+
+      {entry && entry.status === 'submitted' ? (
+        <Text style={styles.roundResult} testID={`round-result-${round.stage_order}`}>
+          Your score {Number(entry.score).toFixed(1)} ({entry.correct}/{entry.total}) ·{' '}
+          {entry.final_rank ? `Final rank #${entry.final_rank}` : `Provisional rank #${entry.provisional_rank}`}
+          {entry.advanced ? ' · ADVANCED' : ''}
+        </Text>
+      ) : entry?.status === 'expired' ? (
+        <Text style={styles.roundBlocked}>Your attempt expired before it was submitted.</Text>
+      ) : null}
+
+      {round.can_enter ? (
+        <TouchableOpacity style={styles.roundButton} onPress={onEnter} activeOpacity={0.85}>
+          <Text style={styles.roundButtonText}>{inProgress ? 'RESUME ROUND' : 'ENTER ROUND'}</Text>
+          <ChevronRight size={16} color={Colors.neutral[0]} strokeWidth={2.5} />
+        </TouchableOpacity>
+      ) : round.block_reason && !entry ? (
+        <Text style={styles.roundBlocked}>{round.block_reason}</Text>
+      ) : null}
+
+      {round.participants > 0 ? (
+        <TouchableOpacity onPress={onToggleResults}>
+          <Text style={styles.linkText}>{results ? 'Hide results' : 'View round results'}</Text>
+        </TouchableOpacity>
+      ) : null}
+      {typeof results === 'string' ? <Text style={styles.roundBlocked}>{results}</Text> : null}
+      {Array.isArray(results)
+        ? results.map((r) => (
+            <View key={`${r.rank}-${r.display_name}`} style={[styles.leaderboardRow, r.is_me && styles.leaderboardRowMe]}>
+              <View style={styles.rankContainer}>
+                <Text style={[styles.rankNumber, r.is_me && styles.rankNumberMe]}>{r.rank}</Text>
+              </View>
+              <View style={styles.leaderboardInfo}>
+                <Text style={[styles.leaderboardName, r.is_me && styles.leaderboardNameMe]}>
+                  {r.display_name}
+                  {r.is_me ? ' (You)' : ''}
+                </Text>
+                <Text style={styles.leaderboardCountry}>
+                  {countryCodeToEmoji(r.country_code)} {r.advanced ? 'Advanced' : ''}
+                </Text>
+              </View>
+              <Text style={styles.leaderboardScore}>{Number(r.score).toFixed(1)}</Text>
+            </View>
+          ))
+        : null}
+    </Card>
+  );
+}
+
+function LeaderboardLine({ entry }: { entry: LeaderboardRow }) {
+  return (
+    <View style={[styles.leaderboardRow, entry.is_me && styles.leaderboardRowMe]}>
+      <View style={styles.rankContainer}>
+        <Text style={[styles.rankNumber, entry.is_me && styles.rankNumberMe]}>{entry.rank}</Text>
+      </View>
+      <View style={styles.leaderboardInfo}>
+        <Text style={[styles.leaderboardName, entry.is_me && styles.leaderboardNameMe]}>
+          {entry.display_name}
+          {entry.is_me ? ' (You)' : ''}
+        </Text>
+        <Text style={styles.leaderboardCountry}>
+          {countryCodeToEmoji(entry.country_code)} {entry.country} · {entry.sessions} sessions
+        </Text>
+      </View>
+      <Text style={[styles.leaderboardScore, entry.is_me && styles.leaderboardScoreMe]}>
+        {Number(entry.scholar_score).toFixed(1)}
+      </Text>
+    </View>
+  );
+}
+
+function countryCodeToEmoji(code: string | null | undefined): string {
   if (!code || code.length !== 2) return '🌍';
-  const codePoints = code
-    .toUpperCase()
-    .split('')
-    .map((char) => 127397 + char.charCodeAt(0));
-  return String.fromCodePoint(...codePoints);
+  return String.fromCodePoint(...code.toUpperCase().split('').map((char) => 127397 + char.charCodeAt(0)));
 }
 
 const styles = StyleSheet.create({
@@ -693,5 +915,143 @@ const styles = StyleSheet.create({
   },
   bottomSpacer: {
     height: Spacing.xxl,
+  },
+  sectionBlock: {
+    marginBottom: Spacing.lg,
+  },
+  badgeColumn: {
+    alignItems: 'flex-end',
+    gap: 4,
+  },
+  seasonDescription: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.neutral[600],
+    marginBottom: Spacing.md,
+    lineHeight: 19,
+  },
+  statusBox: {
+    borderRadius: Radius.md,
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+    borderWidth: 1,
+  },
+  statusGood: {
+    backgroundColor: Colors.success[50],
+    borderColor: Colors.success[200],
+  },
+  statusWarn: {
+    backgroundColor: Colors.warning[50],
+    borderColor: Colors.warning[200],
+  },
+  statusNeutral: {
+    backgroundColor: Colors.primary[50],
+    borderColor: Colors.primary[200],
+  },
+  statusTitle: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 13,
+    color: Colors.neutral[900],
+    letterSpacing: 0.5,
+    marginBottom: 4,
+  },
+  statusBody: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.neutral[700],
+    lineHeight: 19,
+  },
+  nextStage: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 13,
+    color: Colors.neutral[800],
+    marginTop: Spacing.sm,
+  },
+  seasonFootnote: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+    marginTop: Spacing.sm,
+    lineHeight: 16,
+  },
+  linkText: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 13,
+    color: Colors.primary[600],
+    marginTop: Spacing.sm,
+  },
+  roundCard: {
+    marginBottom: Spacing.sm,
+  },
+  roundHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 4,
+  },
+  roundName: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 15,
+    color: Colors.neutral[900],
+  },
+  roundMeta: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginTop: 2,
+  },
+  roundResult: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 13,
+    color: Colors.success[700],
+    marginTop: Spacing.sm,
+  },
+  roundBlocked: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginTop: Spacing.sm,
+  },
+  roundButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    marginTop: Spacing.md,
+    backgroundColor: Colors.primary[600],
+    borderRadius: Radius.md,
+    paddingVertical: 10,
+  },
+  roundButtonText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 13,
+    color: Colors.neutral[0],
+    letterSpacing: 0.5,
+  },
+  emptyBoard: {
+    backgroundColor: Colors.neutral[0],
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    padding: Spacing.lg,
+    alignItems: 'center',
+    marginBottom: Spacing.md,
+  },
+  emptyBoardText: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.neutral[500],
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  fieldNote: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginBottom: Spacing.sm,
+  },
+  podiumMe: {
+    borderColor: Colors.primary[400],
+    borderWidth: 2,
   },
 });
