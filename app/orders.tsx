@@ -7,6 +7,7 @@ import { ORDER_STATUS_LABEL, canCancel, formatMoney, orderMessage, type Order } 
 import { cancelOrder, getOrders } from '@/lib/marketplaceApi';
 import { Card, ErrorState } from '@/components/ui';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { userMessage } from '@/lib/errors';
 
 /** The student's own marketplace orders with their real (server) status. */
 export default function OrdersScreen() {
@@ -20,7 +21,7 @@ export default function OrdersScreen() {
       await cancelOrder(id);
       query.reload();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     }
   };
 

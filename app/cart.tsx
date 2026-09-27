@@ -7,6 +7,7 @@ import { categoryLabel, formatMoney, type Cart } from '@/lib/marketplace';
 import { checkout, getCart, removeFromCart } from '@/lib/marketplaceApi';
 import { Card, ErrorState } from '@/components/ui';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { userMessage } from '@/lib/errors';
 
 /**
  * Cart of digital resources (one copy each, one currency). Prices shown are
@@ -25,7 +26,7 @@ export default function CartScreen() {
     try {
       setCart(await removeFromCart(id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     }
   };
 
@@ -36,7 +37,7 @@ export default function CartScreen() {
       const order = await checkout();
       router.replace({ pathname: '/orders', params: { created: order.id } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     } finally {
       setBusy(false);
     }

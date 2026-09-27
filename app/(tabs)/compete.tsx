@@ -32,6 +32,7 @@ import type {
   Season,
   Standing,
 } from '@/lib/types';
+import { userMessage } from '@/lib/errors';
 
 const PHASE_BADGE: Record<string, { label: string; bg: string; color: string }> = {
   active: { label: 'ACTIVE', bg: Colors.success[100], color: Colors.success[700] },
@@ -57,7 +58,7 @@ export default function CompeteScreen() {
     const settle = <T,>(p: Promise<T>) =>
       p.then((value) => ({ value, error: null as string | null })).catch((e: unknown) => ({
         value: null as T | null,
-        error: e instanceof Error ? e.message : String(e),
+        error: userMessage(e),
       }));
     const [overview, global, national, friends] = await Promise.all([
       data.getCompetitionOverview(),
@@ -96,7 +97,7 @@ export default function CompeteScreen() {
       const results = await data.getRoundLeaderboard(roundId);
       setRoundResults((prev) => ({ ...prev, [roundId]: results }));
     } catch (e) {
-      setRoundResults((prev) => ({ ...prev, [roundId]: e instanceof Error ? e.message : String(e) }));
+      setRoundResults((prev) => ({ ...prev, [roundId]: userMessage(e) }));
     }
   };
 

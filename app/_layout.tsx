@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
-import { Stack } from 'expo-router';
+import { Stack, type ErrorBoundaryProps } from 'expo-router';
+import { View, Text, TouchableOpacity } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { useFonts } from 'expo-font';
 import {
@@ -14,6 +15,28 @@ import { AuthProvider, useAuth } from '@/lib/auth';
 import { SubscriptionProvider } from '@/lib/subscription/SubscriptionProvider';
 
 SplashScreen.preventAutoHideAsync();
+
+/**
+ * Shown instead of a blank screen if a screen crashes while rendering. The
+ * error details are never displayed to students.
+ */
+export function ErrorBoundary({ retry }: ErrorBoundaryProps) {
+  return (
+    <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24, backgroundColor: '#f8fafc' }}>
+      <Text style={{ fontSize: 18, fontWeight: '700', color: '#0f172a', marginBottom: 8 }}>Something went wrong</Text>
+      <Text style={{ fontSize: 14, color: '#475569', textAlign: 'center', marginBottom: 20 }}>
+        Your data is safe. Please try again.
+      </Text>
+      <TouchableOpacity
+        onPress={retry}
+        style={{ backgroundColor: '#2563eb', borderRadius: 12, paddingVertical: 12, paddingHorizontal: 24 }}
+        accessibilityLabel="Try again"
+      >
+        <Text style={{ color: '#ffffff', fontWeight: '700' }}>TRY AGAIN</Text>
+      </TouchableOpacity>
+    </View>
+  );
+}
 
 export default function RootLayout() {
   useFrameworkReady();

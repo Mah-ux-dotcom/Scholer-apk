@@ -28,6 +28,7 @@ import type {
 } from './assessment';
 import { sessionMetrics, type SessionDraft } from './activeSession';
 import { currentStreak, localDateKey } from './scoring';
+import { actionMessage } from './errors';
 
 /**
  * SCHOLAR data access (Phase 2: authenticated, server-authoritative).
@@ -42,7 +43,8 @@ import { currentStreak, localDateKey } from './scoring';
 
 export class DataError extends Error {
   constructor(action: string, cause?: { message?: string } | null) {
-    super(cause?.message ? `${action}: ${cause.message}` : action);
+    // Server-raised messages are shown; database internals never are.
+    super(cause?.message ? actionMessage(action, cause) : action);
     this.name = 'DataError';
   }
 }

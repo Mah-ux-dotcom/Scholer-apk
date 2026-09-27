@@ -3,6 +3,7 @@ import type { Session, User } from '@supabase/supabase-js';
 import { supabase } from './supabase';
 import { clearPendingSession } from './activeSession';
 import { markDataChanged } from './useStudentData';
+import { actionMessage } from './errors';
 
 interface AuthContextValue {
   session: Session | null;
@@ -15,6 +16,8 @@ interface AuthContextValue {
   /** Resolves with `needsConfirmation` when the project requires email confirmation. */
   signUp: (email: string, password: string, displayName: string) => Promise<{ needsConfirmation: boolean }>;
   signOut: () => Promise<void>;
+  /** Permanently deletes the signed-in account (server-side), then signs out locally. */
+  deleteAccount: () => Promise<void>;
   clearNotice: () => void;
 }
 
@@ -96,6 +99,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     resetUserState();
   }, []);
 
+  const deleteAccount = useCallback(async () => {
+    const { error } = await supabase.rpc('delete_my_account', { p_confirm: 'DELETE' });
+    if (error) throw new Error(actionMessage('Could not delete your account', error));
+    // The auth user no longer exists: clear the local session only.
+    signingOut.current = true;
+    await supabase.auth.signOut({ scope: 'local' }).catch(() => {});
+    resetUserState();
+    setNotice('Your SCHOLAR account and its data have been deleted.');
+  }, []);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       session,
@@ -105,9 +118,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       signIn,
       signUp,
       signOut,
+      deleteAccount,
       clearNotice: () => setNotice(null),
     }),
-    [session, initializing, notice, signIn, signUp, signOut],
+    [session, initializing, notice, signIn, signUp, signOut, deleteAccount],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;

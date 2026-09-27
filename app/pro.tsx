@@ -13,6 +13,7 @@ import { useRouter } from 'expo-router';
 import { Crown, Check, ChevronLeft, BarChart3, Clock, TrendingUp, ListChecks, Shield, Info } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useSubscription } from '@/lib/subscription/SubscriptionProvider';
+import { PRIVACY_URL, TERMS_URL } from '@/lib/legal';
 import type { PlansResult } from '@/lib/subscription/service';
 import {
   purchaseMessage,
@@ -41,8 +42,6 @@ const PERIOD_LABEL: Record<PlanOption['period'], { title: string; per: string }>
   annual: { title: 'Annual', per: 'per year' },
 };
 
-const TERMS_URL = process.env.EXPO_PUBLIC_TERMS_URL;
-const PRIVACY_URL = process.env.EXPO_PUBLIC_PRIVACY_URL;
 
 function formatDate(iso: string | null): string {
   if (!iso) return '';
@@ -218,12 +217,12 @@ export default function ProScreen() {
         {TERMS_URL || PRIVACY_URL ? (
           <View style={styles.legalRow}>
             {TERMS_URL ? (
-              <TouchableOpacity onPress={() => Linking.openURL(TERMS_URL)}>
+              <TouchableOpacity onPress={() => Linking.openURL(TERMS_URL!)}>
                 <Text style={styles.link}>Terms of Use</Text>
               </TouchableOpacity>
             ) : null}
             {PRIVACY_URL ? (
-              <TouchableOpacity onPress={() => Linking.openURL(PRIVACY_URL)}>
+              <TouchableOpacity onPress={() => Linking.openURL(PRIVACY_URL!)}>
                 <Text style={styles.link}>Privacy Policy</Text>
               </TouchableOpacity>
             ) : null}

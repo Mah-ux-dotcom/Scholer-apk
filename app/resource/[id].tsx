@@ -37,6 +37,7 @@ import {
   saveReview,
 } from '@/lib/marketplaceApi';
 import { Badge, Card, ErrorState, SectionHeader } from '@/components/ui';
+import { userMessage } from '@/lib/errors';
 
 export default function ResourceDetailScreen() {
   const router = useRouter();
@@ -83,7 +84,7 @@ export default function ResourceDetailScreen() {
     try {
       await fn();
     } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : String(e), ok: false });
+      setMessage({ text: userMessage(e), ok: false });
     } finally {
       setBusy(false);
     }
@@ -212,7 +213,7 @@ function ReviewForm({ resource, onSaved }: { resource: ResourceDetail; onSaved: 
       await saveReview(resource.id, rating, body.trim());
       onSaved();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     } finally {
       setSaving(false);
     }

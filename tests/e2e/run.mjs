@@ -898,6 +898,41 @@ try {
   await visible('Welcome back');
   pass('An expired session whose refresh token is revoked lands on sign-in instead of a broken app');
 
+  // ---------- Launch: account deletion ----------
+  const othersBefore = await q(`SELECT count(*)::int AS n FROM student_stats`);
+  await signUp('Casey Delete', 'casey@example.com', 'delete-me-pass');
+  await visible('Studied Today');
+  const [userC] = await q(`SELECT id FROM auth.users WHERE email = 'casey@example.com'`);
+  await tab('Resources');
+  await clickLabel('Resource: E2E Free Algebra Guide');
+  await clickLabel('GET RESOURCE');
+  await visible('Added to My Library.');
+  await clickLabel('Back');
+  await tab('Profile');
+  await visible('Signed in as');
+  assert.equal(await page.getByTestId('privacy-missing').count() > 0, true, 'missing legal links are reported, not faked');
+  await clickLabel('Delete account');
+  await page.getByTestId('delete-account-panel').waitFor();
+  assert.ok((await page.locator('body').innerText()).includes('does not cancel a SCHOLAR Pro subscription'));
+  // Without typing DELETE the button is disabled and does nothing.
+  assert.equal(await page.getByLabel('Delete my account permanently').first().getAttribute('aria-disabled'), 'true');
+  await page.getByLabel('Delete my account permanently').first().click({ force: true });
+  await page.waitForTimeout(300);
+  assert.equal((await q(`SELECT count(*)::int AS n FROM auth.users WHERE id = $1`, [userC.id]))[0].n, 1);
+  await page.getByLabel('Type DELETE to confirm').fill('DELETE');
+  await clickLabel('Delete my account permanently');
+  await visible('Welcome back');
+  await visible('Your SCHOLAR account and its data have been deleted.');
+  assert.equal(await accessToken(), null);
+  assert.equal((await q(`SELECT count(*)::int AS n FROM auth.users WHERE id = $1`, [userC.id]))[0].n, 0);
+  for (const t of ['student_profiles', 'student_stats', 'resource_access']) {
+    assert.equal((await q(`SELECT count(*)::int AS n FROM ${t} WHERE user_id = $1`, [userC.id]))[0].n, 0, t);
+  }
+  assert.deepEqual(await q(`SELECT count(*)::int AS n FROM student_stats`), othersBefore, 'other students untouched');
+  await signIn('casey@example.com', 'delete-me-pass');
+  await visible('Invalid login credentials');
+  pass('Account deletion: confirmed in Profile, removes the account and its data server-side, signs out, and the account can no longer sign in; other students untouched');
+
   // supabase-js logs the (expected) failed refresh of the revoked token.
   assert.ok(pageErrors.every((e) => /Invalid Refresh Token/.test(e)), `unexpected page errors: ${pageErrors}`);
   console.log('Local date:', today());

@@ -25,6 +25,11 @@ EXPO_PUBLIC_PRIVACY_URL=https://...
 Never put a RevenueCat secret key (`sk_...`), App Store Connect key, Google
 service-account JSON or Supabase service-role key in `.env` / the app.
 
+Launch status, fixes and the external setup still required are tracked in
+[`docs/LAUNCH_READINESS.md`](docs/LAUNCH_READINESS.md). The dev seeds in
+`supabase/seed/` refuse to run unless `SET scholar.allow_demo_seed = 'on';`
+is issued first — never in production.
+
 ### Database
 
 Apply the migrations in `supabase/migrations` in filename order. Phase 2

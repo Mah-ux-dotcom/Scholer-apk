@@ -13,6 +13,7 @@ import {
 import { getLibrary, openResource } from '@/lib/marketplaceApi';
 import { Card, ErrorState } from '@/components/ui';
 import { ScreenHeader } from '@/components/ScreenHeader';
+import { userMessage } from '@/lib/errors';
 
 /** Resources the student has access to (free claims and confirmed purchases). */
 export default function LibraryScreen() {
@@ -27,7 +28,7 @@ export default function LibraryScreen() {
     try {
       await Linking.openURL(await openResource(item.resource_id));
     } catch (e) {
-      setMessage(e instanceof Error ? e.message : String(e));
+      setMessage(userMessage(e));
     } finally {
       setOpening(null);
     }

@@ -8,6 +8,15 @@ production. Seasons are configuration: real seasons should be created by an
 administrator with real dates and rules.
 */
 
+-- Safety guard: refuse to run unless explicitly enabled for this session:
+--   SET scholar.allow_demo_seed = 'on';
+DO $$
+BEGIN
+  IF current_setting('scholar.allow_demo_seed', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'DEMO seed refused: run "SET scholar.allow_demo_seed = ''on'';" first, and never in production';
+  END IF;
+END $$;
+
 WITH season AS (
   INSERT INTO public.competition_seasons
     (name, description, starts_at, ends_at, status, qualification_cutoff_rank,
@@ -34,6 +43,6 @@ INSERT INTO public.opportunities
   (title, provider, provider_type, opportunity_type, description, educational_stage, countries,
    min_scholar_score, min_mastery, deadline, available_awards, status, required_season_id, is_demo)
 SELECT DISTINCT 'Example Qualifier Fellowship (Demo)', 'Example Foundation', 'partner', 'Fellowship',
-       'Example opportunity for season qualifiers. Not a real offer.', NULL, NULL,
+       'Example opportunity for season qualifiers. Not a real offer.', NULL::text, NULL::text[],
        60, 60, (now() + interval '90 days')::date, 10, 'open', season_id, true
 FROM rounds;

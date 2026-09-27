@@ -33,6 +33,7 @@ import { hasQuestionsForSubject } from '@/lib/topics';
 import { sessionConfigToParams } from '@/lib/activeSession';
 import { Card, SectionHeader, Badge, ErrorState } from '@/components/ui';
 import type { Subject, Topic, StudyMode } from '@/lib/types';
+import { userMessage } from '@/lib/errors';
 
 const ICON_MAP: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
   sigma: Sigma,
@@ -64,7 +65,7 @@ export default function StudyScreen() {
         setTopics(await data.getTopics(subject.id));
       } catch (e) {
         setTopics([]);
-        setTopicsError(e instanceof Error ? e.message : String(e));
+        setTopicsError(userMessage(e));
       }
     },
     [data],

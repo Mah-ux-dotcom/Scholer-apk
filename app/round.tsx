@@ -7,6 +7,7 @@ import { formatTimer } from '@/lib/scoring';
 import { useStudentData } from '@/lib/useStudentData';
 import { ErrorState } from '@/components/ui';
 import type { RoundSubmission, StartedRound } from '@/lib/types';
+import { userMessage } from '@/lib/errors';
 
 /**
  * A competition round attempt. Questions come from the server without answer
@@ -35,7 +36,7 @@ export default function RoundScreen() {
     try {
       setRound(await data.startCompetitionRound(roundId));
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     }
   }, [data, roundId]);
 
@@ -62,7 +63,7 @@ export default function RoundScreen() {
       );
       setResult(res);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     } finally {
       setSubmitting(false);
     }

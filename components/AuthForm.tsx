@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { GraduationCap } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
+import { userMessage } from '@/lib/errors';
 
 export interface AuthField {
   key: string;
@@ -46,7 +47,7 @@ export function AuthForm({ title, subtitle, fields, submitLabel, onSubmit, notic
     try {
       await onSubmit(values);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     } finally {
       setSubmitting(false);
     }
