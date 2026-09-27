@@ -26,7 +26,6 @@ import {
   Medal,
   Shield,
   FileText,
-  ChevronRight,
   Users,
   Sparkles,
 } from 'lucide-react-native';
@@ -37,6 +36,8 @@ import { useAsyncData } from '@/lib/useAsyncData';
 import { ScoreRing } from '@/components/ScoreRing';
 import { Card, SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
 import { SessionHistoryRow } from '@/components/SessionHistoryRow';
+import { SocialPanel } from '@/components/SocialPanel';
+import { ProStatusCard, InsightsEntry } from '@/components/ProStatusCard';
 import { getStageLabel, formatHours, formatStudyTime, summarizeMastery } from '@/lib/scoring';
 
 const ACHIEVEMENT_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
@@ -69,15 +70,18 @@ export default function ProfileScreen() {
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('overview');
   const query = useAsyncData(async () => {
-    const [profile, masteryEvents, sessions, achievements, friends, challenges] = await Promise.all([
-      data.getProfile(),
-      data.getMasteryEvents(),
-      data.getSessionHistory(20),
-      data.getAchievements(),
-      data.getFriends(),
-      data.getChallenges(),
-    ]);
-    return { profile, masteryEvents, sessions, achievements, friends, challenges };
+    const [profile, masteryEvents, sessions, achievements, friends, challenges, history, progression] =
+      await Promise.all([
+        data.getProfile(),
+        data.getMasteryEvents(),
+        data.getSessionHistory(20),
+        data.getAchievements(),
+        data.getFriends(),
+        data.getChallenges(),
+        data.getCompetitionHistory(),
+        data.getScholarProgression(12),
+      ]);
+    return { profile, masteryEvents, sessions, achievements, friends, challenges, history, progression };
   });
 
   if (query.loading) {
@@ -96,13 +100,11 @@ export default function ProfileScreen() {
     );
   }
 
-  const { profile, masteryEvents, sessions, achievements, friends, challenges } = query.data;
+  const { profile, masteryEvents, sessions, achievements, friends, challenges, history, progression } = query.data;
   const mastery = summarizeMastery(masteryEvents);
 
   const earnedAchievements = achievements.all.filter((a) => achievements.earned.includes(a.id));
   const lockedAchievements = achievements.all.filter((a) => !achievements.earned.includes(a.id));
-  const activeChallenges = challenges.filter((c) => c.status === 'active');
-  const completedChallenges = challenges.filter((c) => c.status === 'completed');
 
   return (
     <ScrollView
@@ -127,24 +129,12 @@ export default function ProfileScreen() {
             <Badge label={getStageLabel(profile.educationalStage || '')} size="md" backgroundColor={Colors.primary[50]} color={Colors.primary[700]} />
           </View>
         </View>
+        <TouchableOpacity style={styles.editButton} onPress={() => router.push('/edit-profile')} accessibilityLabel="Edit profile">
+          <Text style={styles.editButtonText}>EDIT</Text>
+        </TouchableOpacity>
       </View>
 
-      {!profile.isPro && (
-        <TouchableOpacity
-          style={styles.proBanner}
-          onPress={() => router.push('/pro')}
-          activeOpacity={0.85}
-        >
-          <View style={styles.proBannerLeft}>
-            <Crown size={20} color={Colors.warning[600]} strokeWidth={2} />
-            <View>
-              <Text style={styles.proBannerTitle}>Upgrade to SCHOLAR PRO</Text>
-              <Text style={styles.proBannerSubtitle}>Advanced analytics, AI study plans, and more</Text>
-            </View>
-          </View>
-          <ChevronRight size={20} color={Colors.warning[600]} strokeWidth={2} />
-        </TouchableOpacity>
-      )}
+      <ProStatusCard />
 
       <View style={styles.tabContainer}>
         {([
@@ -188,12 +178,14 @@ export default function ProfileScreen() {
                 </View>
                 <View style={styles.scoreStatRow}>
                   <Globe size={16} color={Colors.primary[600]} strokeWidth={2} />
-                  <Text style={styles.scoreStatValue}>—</Text>
-                  <Text style={styles.scoreStatLabel}>Global (soon)</Text>
+                  <Text style={styles.scoreStatValue}>{profile.evidenceSessions}/5</Text>
+                  <Text style={styles.scoreStatLabel}>Evidence</Text>
                 </View>
               </View>
             </View>
           </Card>
+
+          <InsightsEntry />
 
           <View style={styles.statsGrid}>
             <View style={styles.statBox}>
@@ -269,15 +261,16 @@ export default function ProfileScreen() {
             <View style={styles.transcriptSeal}>
               <Shield size={20} color={Colors.primary[600]} strokeWidth={2} />
             </View>
-            <Text style={styles.transcriptTitle}>SCHOLAR Academic Record</Text>
-            <Text style={styles.transcriptSubtitle}>Recorded in SCHOLAR · not independently verified</Text>
+            <Text style={styles.transcriptTitle}>SCHOLAR-Generated Academic Record</Text>
+            <Text style={styles.transcriptSubtitle}>Not an official school transcript · not verified by any school</Text>
           </View>
 
           <View style={styles.transcriptNote}>
             <FileText size={14} color={Colors.neutral[500]} strokeWidth={2} />
             <Text style={styles.transcriptNoteText}>
-              This record is generated from your SCHOLAR study sessions and assessments. It is not an
-              official school transcript and has not been independently verified.
+              This record is generated by SCHOLAR from your study sessions, assessments and competition
+              results. It is not an official school transcript and has not been verified by any school or
+              university. You may use it to support applications.
             </Text>
           </View>
 
@@ -350,6 +343,75 @@ export default function ProfileScreen() {
 
             <View style={styles.transcriptDivider} />
 
+            <Text style={styles.transcriptSectionTitle}>Scholar Score Progression</Text>
+            <View style={styles.progressionRow}>
+              {progression.length === 0 ? <Text style={styles.emptyText}>No completed sessions yet.</Text> : null}
+              {progression.map((p) => (
+                <View key={p.at} style={styles.progressionItem}>
+                  <View style={[styles.progressionBar, { height: Math.max(4, (p.score / 100) * 60) }]} />
+                  <Text style={styles.progressionValue}>{Math.round(p.score)}</Text>
+                </View>
+              ))}
+            </View>
+            {profile.evidenceSessions < 5 ? (
+              <Text style={styles.emptyText}>
+                Evidence {profile.evidenceSessions}/5 sessions — the Scholar Score counts in full after five assessed
+                sessions (performance so far {profile.performanceScore.toFixed(1)}).
+              </Text>
+            ) : null}
+
+            <View style={styles.transcriptDivider} />
+
+            <Text style={styles.transcriptSectionTitle}>Competition</Text>
+            <View style={styles.transcriptSessions}>
+              {history.qualifications.length === 0 && history.entries.length === 0 ? (
+                <Text style={styles.emptyText}>No competition participation yet.</Text>
+              ) : null}
+              {history.qualifications.map((q) => (
+                <View key={`q-${q.season_name}`} style={styles.recordRow}>
+                  <Text style={styles.recordTitle}>{q.season_name}</Text>
+                  <Text style={styles.recordMeta} testID="record-qualification">
+                    {q.status === 'qualified' ? 'QUALIFIED' : 'Not qualified'} · rank #{q.final_rank} of {q.field_size} ·
+                    Scholar Score {Number(q.final_scholar_score).toFixed(1)}
+                  </Text>
+                </View>
+              ))}
+              {history.entries.map((e) => (
+                <View key={`e-${e.season_name}-${e.round_name}`} style={styles.recordRow}>
+                  <Text style={styles.recordTitle}>
+                    {e.season_name} — {e.round_name}
+                  </Text>
+                  <Text style={styles.recordMeta} testID="record-round">
+                    {e.status === 'submitted'
+                      ? `Score ${Number(e.score).toFixed(1)} (${e.correct}/${e.total})${e.final_rank ? ` · final rank #${e.final_rank}` : ' · results pending'}${e.advanced ? ' · advanced' : ''}`
+                      : e.status === 'expired'
+                      ? 'Not submitted in time'
+                      : 'In progress'}
+                  </Text>
+                </View>
+              ))}
+              {history.selections.map((sel) => (
+                <View key={`s-${sel.opportunity_title}`} style={styles.recordRow}>
+                  <Text style={styles.recordTitle}>{sel.opportunity_title}</Text>
+                  <Text style={styles.recordMeta}>
+                    {sel.status === 'awarded' ? 'Awarded' : sel.status === 'selected' ? 'Selected' : 'Not selected'} by{' '}
+                    {sel.provider}
+                  </Text>
+                </View>
+              ))}
+            </View>
+
+            <View style={styles.transcriptDivider} />
+
+            <Text style={styles.transcriptSectionTitle}>Achievements</Text>
+            <Text style={styles.emptyText}>
+              {earnedAchievements.length === 0
+                ? 'None earned yet.'
+                : earnedAchievements.map((a) => a.name).join(' · ')}
+            </Text>
+
+            <View style={styles.transcriptDivider} />
+
             <Text style={styles.transcriptSectionTitle}>Session History</Text>
             <View style={styles.transcriptSessions}>
               {sessions.length === 0 ? (
@@ -406,78 +468,12 @@ export default function ProfileScreen() {
       )}
 
       {activeTab === 'friends' && (
-        <>
-          <View style={styles.friendsSection}>
-            <SectionHeader title="Friends" subtitle={`${friends.filter(f => f.status === 'accepted').length} connections`} />
-            <Card padding={Spacing.sm}>
-              {friends.length === 0 ? (
-                <Text style={styles.emptyText}>No friends yet.</Text>
-              ) : null}
-              {friends.map((f) => (
-                <View key={f.id} style={styles.friendRow}>
-                  <View style={styles.friendAvatar}>
-                    <Text style={styles.friendAvatarText}>
-                      {f.name.charAt(0).toUpperCase()}
-                    </Text>
-                  </View>
-                  <View style={styles.friendInfo}>
-                    <Text style={styles.friendName}>{f.name}</Text>
-                    <Text style={styles.friendMeta}>
-                      {countryCodeToEmoji(f.country_code || '')} {f.country} · {f.streak} day streak
-                    </Text>
-                  </View>
-                  <View style={styles.friendRight}>
-                    <Text style={styles.friendScore}>{Number(f.scholar_score).toFixed(1)}</Text>
-                    {f.status === 'pending' && (
-                      <Badge label="PENDING" size="sm" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-                    )}
-                  </View>
-                </View>
-              ))}
-            </Card>
-          </View>
-
-          <View style={styles.friendsSection}>
-            <SectionHeader title="Challenges" subtitle={`${activeChallenges.length} active`} />
-            <Card padding={Spacing.sm}>
-              {challenges.length === 0 ? (
-                <Text style={styles.emptyText}>No challenges yet.</Text>
-              ) : null}
-              {activeChallenges.map((c) => (
-                <View key={c.id} style={styles.challengeRow}>
-                  <View style={styles.challengeInfo}>
-                    <Text style={styles.challengeFriend}>vs {c.friend_name}</Text>
-                    <Text style={styles.challengeSubject}>{c.subject_name}</Text>
-                    <View style={styles.challengeScores}>
-                      <View style={styles.challengeScoreItem}>
-                        <Text style={styles.challengeScoreLabel}>You</Text>
-                        <Text style={styles.challengeScoreValue}>{Number(c.my_score).toFixed(1)}</Text>
-                      </View>
-                      <Text style={styles.challengeVs}>vs</Text>
-                      <View style={styles.challengeScoreItem}>
-                        <Text style={styles.challengeScoreLabel}>{c.friend_name.split(' ')[0]}</Text>
-                        <Text style={styles.challengeScoreValue}>{Number(c.friend_score).toFixed(1)}</Text>
-                      </View>
-                    </View>
-                  </View>
-                  <Badge label="ACTIVE" size="sm" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
-                </View>
-              ))}
-              {completedChallenges.map((c) => (
-                <View key={c.id} style={styles.challengeRow}>
-                  <View style={styles.challengeInfo}>
-                    <Text style={styles.challengeFriend}>vs {c.friend_name}</Text>
-                    <Text style={styles.challengeSubject}>{c.subject_name}</Text>
-                    <Text style={styles.challengeWinner}>
-                      Winner: {c.winner || (c.my_score > c.friend_score ? 'You' : c.friend_name)}
-                    </Text>
-                  </View>
-                  <Badge label="DONE" size="sm" backgroundColor={Colors.neutral[100]} color={Colors.neutral[500]} />
-                </View>
-              ))}
-            </Card>
-          </View>
-        </>
+        <SocialPanel
+          friendCode={profile.friendCode}
+          friends={friends}
+          challenges={challenges}
+          onChanged={query.reload}
+        />
       )}
 
       <View style={styles.trustNote}>
@@ -525,6 +521,57 @@ function getMasteryColor(pct: number): string {
 }
 
 const styles = StyleSheet.create({
+  editButton: {
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: Colors.neutral[200],
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    alignSelf: 'flex-start',
+  },
+  editButtonText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 12,
+    color: Colors.neutral[700],
+    letterSpacing: 0.5,
+  },
+  progressionRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 6,
+    minHeight: 80,
+    marginBottom: Spacing.sm,
+  },
+  progressionItem: {
+    alignItems: 'center',
+    gap: 2,
+  },
+  progressionBar: {
+    width: 14,
+    borderRadius: 4,
+    backgroundColor: Colors.primary[400],
+  },
+  progressionValue: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 10,
+    color: Colors.neutral[500],
+  },
+  recordRow: {
+    paddingVertical: 6,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.neutral[100],
+  },
+  recordTitle: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 13,
+    color: Colors.neutral[900],
+  },
+  recordMeta: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[600],
+    marginTop: 2,
+  },
   emptyText: {
     fontFamily: Typography.fontFamilyRegular,
     fontSize: 13,
@@ -592,33 +639,6 @@ const styles = StyleSheet.create({
   },
   stageRow: {
     marginTop: 6,
-  },
-  proBanner: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    backgroundColor: Colors.warning[50],
-    borderRadius: Radius.lg,
-    padding: Spacing.md,
-    borderWidth: 1,
-    borderColor: Colors.warning[200],
-    marginBottom: Spacing.md,
-  },
-  proBannerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-  },
-  proBannerTitle: {
-    fontFamily: Typography.fontFamilyBold,
-    fontSize: 14,
-    color: Colors.warning[800],
-  },
-  proBannerSubtitle: {
-    fontFamily: Typography.fontFamilyRegular,
-    fontSize: 12,
-    color: Colors.warning[600],
-    marginTop: 2,
   },
   tabContainer: {
     flexDirection: 'row',

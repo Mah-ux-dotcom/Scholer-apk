@@ -11,6 +11,7 @@ import {
 import * as SplashScreen from 'expo-splash-screen';
 import { useFrameworkReady } from '@/hooks/useFrameworkReady';
 import { AuthProvider, useAuth } from '@/lib/auth';
+import { SubscriptionProvider } from '@/lib/subscription/SubscriptionProvider';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -30,8 +31,10 @@ export default function RootLayout() {
 
   return (
     <AuthProvider>
-      <RootNavigator />
-      <StatusBar style="dark" />
+      <SubscriptionProvider>
+        <RootNavigator />
+        <StatusBar style="dark" />
+      </SubscriptionProvider>
     </AuthProvider>
   );
 }
@@ -55,6 +58,13 @@ function RootNavigator() {
         <Stack.Screen name="assessment" options={{ gestureEnabled: false }} />
         <Stack.Screen name="results" />
         <Stack.Screen name="pro" />
+        <Stack.Screen name="round" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="edit-profile" />
+        <Stack.Screen name="insights" />
+        <Stack.Screen name="resource/[id]" />
+        <Stack.Screen name="cart" />
+        <Stack.Screen name="orders" />
+        <Stack.Screen name="library" />
       </Stack.Protected>
       <Stack.Protected guard={!signedIn}>
         <Stack.Screen name="sign-in" />

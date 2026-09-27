@@ -18,6 +18,7 @@ const migrationsDir = path.join(root, 'supabase/migrations');
 const SUPABASE_BOOTSTRAP = `
   CREATE ROLE anon NOLOGIN;
   CREATE ROLE authenticated NOLOGIN;
+  CREATE ROLE service_role NOLOGIN;
   CREATE SCHEMA auth;
   CREATE TABLE auth.users (
     id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -34,10 +35,28 @@ const SUPABASE_BOOTSTRAP = `
   $$;
   GRANT USAGE ON SCHEMA auth TO anon, authenticated;
   GRANT EXECUTE ON FUNCTION auth.uid() TO anon, authenticated;
-  GRANT USAGE ON SCHEMA public TO anon, authenticated;
+  GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated;
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated;
   ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated;
+  -- Supabase Storage (the parts SCHOLAR's policies use). As in Supabase,
+  -- clients hold table privileges and access is decided by RLS policies.
+  CREATE SCHEMA storage;
+  CREATE TABLE storage.buckets (
+    id text PRIMARY KEY, name text NOT NULL, public boolean DEFAULT false,
+    file_size_limit bigint, allowed_mime_types text[], created_at timestamptz DEFAULT now()
+  );
+  CREATE TABLE storage.objects (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    bucket_id text REFERENCES storage.buckets(id),
+    name text NOT NULL, owner uuid, metadata jsonb DEFAULT '{}'::jsonb,
+    created_at timestamptz DEFAULT now(),
+    UNIQUE (bucket_id, name)
+  );
+  ALTER TABLE storage.objects ENABLE ROW LEVEL SECURITY;
+  ALTER TABLE storage.buckets ENABLE ROW LEVEL SECURITY;
+  GRANT USAGE ON SCHEMA storage TO anon, authenticated, service_role;
+  GRANT ALL ON storage.objects, storage.buckets TO anon, authenticated, service_role;
 `;
 
 export const IDS = {
@@ -115,6 +134,15 @@ export async function asUser(db, userId, fn) {
       JSON.stringify({ sub: userId, role: 'authenticated' }),
     ]);
     await tx.exec('SET LOCAL ROLE authenticated');
+    return fn(tx);
+  });
+}
+
+/** Runs fn(tx) as Supabase's service_role (server/admin code paths). */
+export async function asService(db, fn) {
+  return db.transaction(async (tx) => {
+    await tx.query(`SELECT set_config('request.jwt.claims', $1, true)`, [JSON.stringify({ role: 'service_role' })]);
+    await tx.exec('SET LOCAL ROLE service_role');
     return fn(tx);
   });
 }

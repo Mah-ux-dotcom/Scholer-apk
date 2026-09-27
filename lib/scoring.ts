@@ -29,14 +29,26 @@
  *   Harder questions count more; plain accuracy is recorded separately.
  *
  * ── SCHOLAR SCORE (0–100) ───────────────────────────────────────────────────
- *   Recency-weighted mean of the Session Scores of the student's most recent
- *   SCHOLAR_WINDOW (20) valid sessions, newest weighted most:
- *     weight_i = RECENCY_DECAY^i   (i = 0 for the newest session, decay 0.85)
- *     Scholar  = Σ weight_i × sessionScore_i / Σ weight_i
+ *   Performance = recency-weighted mean of the Session Scores of the student's
+ *   most recent SCHOLAR_WINDOW (20) valid sessions, newest weighted most:
+ *     weight_i    = RECENCY_DECAY^i   (i = 0 for the newest session, decay 0.85)
+ *     Performance = Σ weight_i × sessionScore_i / Σ weight_i
+ *   Evidence    = min(1, n / EVIDENCE_SESSIONS)   (n = valid sessions in the
+ *                 window, EVIDENCE_SESSIONS = 5)
+ *   Scholar     = Performance × Evidence
+ *
+ *   Why (Phase 3): Scholar Score now ranks students against each other. One
+ *   unusually good session must not rank equal to a sustained record, so a
+ *   score needs five assessed sessions to count in full; each session adds
+ *   20% until then. This is not a permanent penalty: from the fifth session
+ *   on, Scholar = Performance, which still keeps the 30/70 Focus/Mastery
+ *   session philosophy. Nothing else (purchases, Pro, social activity, idle
+ *   time) enters the score.
+ *
  *   It is always recomputed from the session history, never accumulated
  *   incrementally, so a session can never be counted twice. The profile's
- *   Focus Score and Mastery Score use the same weighting over their
- *   components, so Scholar Score = Focus Score + Mastery Score.
+ *   Focus Score and Mastery Score are the same recency-weighted means of the
+ *   components (so Performance = Focus Score + Mastery Score).
  *   A valid session is one with completed = true (planned time finished, or
  *   PROVE IT passed).
  *
@@ -55,6 +67,7 @@ export const PROVE_IT_PASS_PCT = 60;
 
 export const SCHOLAR_WINDOW = 20;
 export const RECENCY_DECAY = 0.85;
+export const EVIDENCE_SESSIONS = 5;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
@@ -146,6 +159,10 @@ export interface ScoredSession {
 
 export interface PerformanceSummary {
   scholarScore: number;
+  /** Recency-weighted Session Score before the evidence factor. */
+  performanceScore: number;
+  /** Valid sessions counted as evidence (capped at EVIDENCE_SESSIONS). */
+  evidenceSessions: number;
   focusScore: number;
   masteryScore: number;
   avgMasteryPct: number;
@@ -163,15 +180,23 @@ export function calculatePerformanceSummary(
   const masteryScore = round1(recencyWeightedMean(recent.map((s) => Number(s.mastery_component))));
   return {
     scholarScore: calculateScholarScore(recent),
+    performanceScore: round1(recencyWeightedMean(recent.map((s) => Number(s.session_score)))),
+    evidenceSessions: Math.min(recent.length, EVIDENCE_SESSIONS),
     focusScore,
     masteryScore,
     avgMasteryPct: round1(recencyWeightedMean(recent.map((s) => Number(s.mastery_pct)))),
   };
 }
 
+/** Share of the score counted given how many valid sessions exist (0–1). */
+export function evidenceFactor(validSessions: number): number {
+  return Math.min(1, Math.max(0, validSessions) / EVIDENCE_SESSIONS);
+}
+
 export function calculateScholarScore(validSessionsNewestFirst: readonly ScoredSession[]): number {
   const recent = validSessionsNewestFirst.slice(0, SCHOLAR_WINDOW);
-  return round1(recencyWeightedMean(recent.map((s) => Number(s.session_score))));
+  const performance = recencyWeightedMean(recent.map((s) => Number(s.session_score)));
+  return round1(performance * evidenceFactor(recent.length));
 }
 
 // ── Local calendar dates & streak ───────────────────────────────────────────

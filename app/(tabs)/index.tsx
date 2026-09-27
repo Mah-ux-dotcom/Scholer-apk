@@ -37,13 +37,15 @@ export default function HomeScreen() {
   const router = useRouter();
   const data = useStudentData();
   const home = useAsyncData(async () => {
-    const [profile, masteryEvents, leaderboard, today] = await Promise.all([
+    const [profile, masteryEvents, leaderboard, today, overview, opportunities] = await Promise.all([
       data.getProfile(),
       data.getMasteryEvents(),
-      data.getLeaderboard('global'),
+      data.getLeaderboard('global', 3),
       data.getSessionsOnDate(localDateKey()),
+      data.getCompetitionOverview(),
+      data.getMyOpportunities(),
     ]);
-    return { profile, masteryEvents, leaderboard, today };
+    return { profile, masteryEvents, leaderboard, today, overview, opportunities };
   });
 
   const greeting = (() => {
@@ -69,11 +71,17 @@ export default function HomeScreen() {
     );
   }
 
-  const { profile, masteryEvents, leaderboard, today } = home.data;
+  const { profile, masteryEvents, leaderboard, today, overview, opportunities } = home.data;
+  const { standing, season } = overview;
+  // Best next opportunity: eligible first, then may-be-eligible, soonest deadline (server order).
+  const nextOpportunity =
+    opportunities.find((o) => o.eligibility === 'eligible') ??
+    opportunities.find((o) => o.eligibility === 'may_be_eligible') ??
+    opportunities[0] ??
+    null;
   const subjectMastery = summarizeMastery(masteryEvents);
   const recommendation = recommendFocusArea(subjectMastery);
-  // Demo leaderboard rows only; the student's real ranking arrives in Phase 3.
-  const topThree = leaderboard.filter((e) => !e.is_current_student).slice(0, 3);
+  const topThree = leaderboard.filter((e) => e.rank <= 3);
   const studiedTodaySec = today.reduce((sum, s) => sum + s.actual_duration_sec, 0);
   const masteryToday =
     today.length > 0
@@ -130,8 +138,12 @@ export default function HomeScreen() {
             <View style={styles.scoreStatRow}>
               <Globe size={18} color={Colors.primary[600]} strokeWidth={2} />
               <View>
-                <Text style={styles.scoreStatValue}>—</Text>
-                <Text style={styles.scoreStatLabel}>Global Rank (coming soon)</Text>
+                <Text style={styles.scoreStatValue} testID="home-global-rank">
+                  {standing.global_rank ? `#${standing.global_rank.toLocaleString()}` : '—'}
+                </Text>
+                <Text style={styles.scoreStatLabel}>
+                  {standing.global_rank ? `Global Rank of ${standing.global_field.toLocaleString()}` : 'Not ranked yet'}
+                </Text>
               </View>
             </View>
           </View>
@@ -252,50 +264,86 @@ export default function HomeScreen() {
           action="View All"
           onAction={() => router.push('/opportunities')}
         />
-        <Card padding={Spacing.md} style={styles.opportunityCard}>
-          <View style={styles.opportunityHeader}>
-            <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-            <Text style={styles.opportunityType}>Sample goal</Text>
-          </View>
-          <Text style={styles.opportunityTitle}>
-            {profile.targetOpportunity || 'Set a target opportunity'}
-          </Text>
-          <View style={styles.opportunityProgress}>
-            <View style={styles.opportunityProgressRow}>
-              <Text style={styles.opportunityScoreLabel}>Your Score</Text>
-              <Text style={styles.opportunityScoreValue}>{profile.scholarScore.toFixed(1)}</Text>
+        {nextOpportunity ? (
+          <Card padding={Spacing.md} style={styles.opportunityCard}>
+            <View style={styles.opportunityHeader}>
+              {nextOpportunity.is_demo ? (
+                <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
+              ) : null}
+              <Badge
+                label={
+                  nextOpportunity.eligibility === 'eligible'
+                    ? 'ELIGIBLE'
+                    : nextOpportunity.eligibility === 'may_be_eligible'
+                    ? 'MAY BE ELIGIBLE'
+                    : 'NOT ELIGIBLE YET'
+                }
+                backgroundColor={nextOpportunity.eligibility === 'eligible' ? Colors.success[100] : Colors.neutral[100]}
+                color={nextOpportunity.eligibility === 'eligible' ? Colors.success[700] : Colors.neutral[600]}
+              />
+              <Text style={styles.opportunityType}>{nextOpportunity.opportunity_type}</Text>
             </View>
-            <View style={styles.opportunityProgressRow}>
-              <Text style={styles.opportunityScoreLabel}>Required</Text>
-              <Text style={styles.opportunityScoreValue}>{profile.targetRequiredScore}</Text>
-            </View>
-            <ProgressBar
-              value={profile.scholarScore}
-              max={profile.targetRequiredScore}
-              color={Colors.primary[500]}
-              height={6}
-              showValue
-              label="Progress"
-            />
-          </View>
-        </Card>
+            <Text style={styles.opportunityTitle}>{nextOpportunity.title}</Text>
+            <Text style={styles.opportunityProvider}>
+              {nextOpportunity.provider}
+              {nextOpportunity.deadline
+                ? ` · Deadline ${new Date(nextOpportunity.deadline).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
+                : ''}
+            </Text>
+            {nextOpportunity.min_scholar_score > 0 ? (
+              <View style={styles.opportunityProgress}>
+                <ProgressBar
+                  value={profile.scholarScore}
+                  max={Number(nextOpportunity.min_scholar_score)}
+                  color={Colors.primary[500]}
+                  height={6}
+                  showValue
+                  label="Scholar Score toward requirement"
+                />
+              </View>
+            ) : null}
+          </Card>
+        ) : (
+          <Card padding={Spacing.md}>
+            <Text style={styles.emptyText}>No open opportunities are listed right now.</Text>
+          </Card>
+        )}
       </View>
+
+      {season ? (
+        <View style={styles.sectionSpacing}>
+          <SectionHeader title="Competition" action="Compete" onAction={() => router.push('/compete')} />
+          <Card padding={Spacing.md}>
+            <Text style={styles.recommendedSubject}>{season.name}</Text>
+            <Text style={styles.recommendedTopic} testID="home-season-status">
+              {season.my.status.replace(/_/g, ' ').toUpperCase()}
+              {season.my.season_rank ? ` · Season rank #${season.my.season_rank} of ${season.my.field_size}` : ''}
+            </Text>
+          </Card>
+        </View>
+      ) : null}
 
       <View style={styles.sectionSpacing}>
         <SectionHeader
           title="Top Scholars"
-          subtitle="Demo leaderboard — sample data"
+          subtitle="Real students ranked by Scholar Score"
           action="Leaderboard"
           onAction={() => router.push('/compete')}
         />
         <Card padding={Spacing.sm}>
-          {topThree.map((entry, i) => (
-            <View key={entry.id} style={styles.leaderboardRow}>
+          {topThree.length === 0 ? (
+            <Text style={styles.emptyText}>No students are ranked yet.</Text>
+          ) : null}
+          {topThree.map((entry) => (
+            <View key={`${entry.rank}-${entry.display_name}`} style={styles.leaderboardRow}>
               <View style={styles.rankContainer}>
-                <Text style={styles.rankNumber}>{i + 1}</Text>
+                <Text style={styles.rankNumber}>{entry.rank}</Text>
               </View>
               <View style={styles.leaderboardInfo}>
-                <Text style={styles.leaderboardName}>{entry.student_name}</Text>
+                <Text style={styles.leaderboardName}>
+                  {entry.display_name}
+                  {entry.is_me ? ' (You)' : ''}
+                </Text>
                 <Text style={styles.leaderboardCountry}>
                   {countryCodeToEmoji(entry.country_code || '')} {entry.country}
                 </Text>

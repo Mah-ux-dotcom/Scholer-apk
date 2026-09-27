@@ -6,13 +6,18 @@ import type {
   AssessmentAnswer,
   MasteryRecord,
   Achievement,
-  LeaderboardEntry,
-  Opportunity,
-  Friend,
-  Challenge,
-  Competition,
-  CompetitionResult,
   StudentProfile,
+  LeaderboardRow,
+  LeaderboardScope,
+  CompetitionOverview,
+  StartedRound,
+  RoundSubmission,
+  RoundLeaderboardRow,
+  CompetitionHistory,
+  OpportunityMatch,
+  FriendRow,
+  ChallengeRow,
+  ChallengeMetric,
   StudyMode,
 } from './types';
 import type {
@@ -80,7 +85,8 @@ interface ProfileRow {
   next_goal_score: number;
   target_opportunity: string;
   target_required_score: number;
-  is_pro: boolean;
+  friend_code: string;
+  show_on_leaderboards: boolean;
 }
 
 interface StatsRow {
@@ -92,6 +98,8 @@ interface StatsRow {
   last_study_date: string | null;
   total_sessions: number;
   total_study_seconds: number;
+  performance_score: number;
+  evidence_sessions: number;
 }
 
 /** The signed-in student's profile and server-derived statistics. */
@@ -120,7 +128,10 @@ async function getProfile(): Promise<StudentProfile> {
     lastStudyDate,
     totalSessions: stats?.total_sessions ?? 0,
     totalStudySeconds: Number(stats?.total_study_seconds ?? 0),
-    isPro: profile.is_pro,
+    friendCode: profile.friend_code,
+    showOnLeaderboards: profile.show_on_leaderboards,
+    performanceScore: Number(stats?.performance_score ?? 0),
+    evidenceSessions: stats?.evidence_sessions ?? 0,
     nextGoalScore: Number(profile.next_goal_score),
     targetOpportunity: profile.target_opportunity,
     targetRequiredScore: Number(profile.target_required_score),
@@ -137,6 +148,7 @@ export type ProfileUpdate = Partial<
     | 'nextGoalScore'
     | 'targetOpportunity'
     | 'targetRequiredScore'
+    | 'showOnLeaderboards'
   >
 >;
 
@@ -154,7 +166,10 @@ async function updateProfile(updates: ProfileUpdate): Promise<void> {
     target_opportunity: updates.targetOpportunity,
     target_required_score: updates.targetRequiredScore,
   };
-  const patch = Object.fromEntries(Object.entries(columns).filter(([, v]) => v !== undefined));
+  const patch: Record<string, string | number | boolean> = Object.fromEntries(
+    Object.entries(columns).filter(([, v]) => v !== undefined),
+  ) as Record<string, string | number>;
+  if (updates.showOnLeaderboards !== undefined) patch.show_on_leaderboards = updates.showOnLeaderboards;
   if (Object.keys(patch).length === 0) return;
   const { data: auth } = await supabase.auth.getUser();
   if (!auth.user) throw new DataError('Could not update your profile', { message: 'You are not signed in' });
@@ -359,7 +374,7 @@ async function recordSession(draft: SessionDraft): Promise<string> {
 
 async function getAchievements(): Promise<{ all: Achievement[]; earned: string[] }> {
   const [allRes, earnedRes] = await Promise.all([
-    supabase.from('achievements').select('*'),
+    supabase.from('achievements').select('*').eq('active', true).order('sort_order'),
     supabase.from('student_achievements').select('achievement_id'),
   ]);
   const all = unwrap('Could not load achievements', allRes) as Achievement[];
@@ -369,53 +384,125 @@ async function getAchievements(): Promise<{ all: Achievement[]; earned: string[]
   return { all, earned };
 }
 
-async function getLeaderboard(scope: string): Promise<LeaderboardEntry[]> {
-  return unwrap(
-    'Could not load the leaderboard',
+// ── Competition, leaderboards, opportunities (server functions) ─────────────
+
+/** Real leaderboard rows computed by the server (public fields only). */
+async function getLeaderboard(scope: LeaderboardScope, limit: number = 50): Promise<LeaderboardRow[]> {
+  return rpc<LeaderboardRow[]>('Could not load the leaderboard', 'get_leaderboard', { p_scope: scope, p_limit: limit });
+}
+
+/** The student's standing, the current season, its status and rounds. */
+async function getCompetitionOverview(): Promise<CompetitionOverview> {
+  return rpc<CompetitionOverview>('Could not load the competition', 'get_competition_overview', {});
+}
+
+async function startCompetitionRound(roundId: string): Promise<StartedRound> {
+  return rpc<StartedRound>('Could not start this round', 'start_competition_round', { p_round_id: roundId });
+}
+
+/** Submits the chosen options; the server grades and ranks the entry. Safe to retry. */
+async function submitCompetitionRound(
+  roundId: string,
+  responses: { questionId: string; chosenDisplayIndex: number }[],
+): Promise<RoundSubmission> {
+  const r = await rpc<RoundSubmission>('Could not submit this round', 'submit_competition_round', {
+    p_round_id: roundId,
+    p_responses: responses.map((x) => ({ question_id: x.questionId, chosen_display_index: x.chosenDisplayIndex })),
+  });
+  markDataChanged();
+  return r;
+}
+
+async function getRoundLeaderboard(roundId: string): Promise<RoundLeaderboardRow[]> {
+  return rpc<RoundLeaderboardRow[]>('Could not load round results', 'get_round_leaderboard', {
+    p_round_id: roundId,
+    p_limit: 50,
+  });
+}
+
+async function getCompetitionHistory(): Promise<CompetitionHistory> {
+  return rpc<CompetitionHistory>('Could not load your competition history', 'get_my_competition_history', {});
+}
+
+/** Open opportunities with the student's eligibility, computed by the server. */
+async function getMyOpportunities(): Promise<OpportunityMatch[]> {
+  return rpc<OpportunityMatch[]>('Could not load opportunities', 'get_my_opportunities', {});
+}
+
+// ── Friends & challenges (server functions) ────────────────────────────────
+
+async function getFriends(): Promise<FriendRow[]> {
+  return rpc<FriendRow[]>('Could not load friends', 'get_friends', {});
+}
+
+async function sendFriendRequest(friendCode: string): Promise<void> {
+  await rpc('Could not send the friend request', 'send_friend_request', { p_friend_code: friendCode });
+  markDataChanged();
+}
+
+async function respondFriendRequest(friendshipId: string, accept: boolean): Promise<void> {
+  const { error } = await supabase.rpc('respond_friend_request', { p_friendship_id: friendshipId, p_accept: accept });
+  if (error) throw new DataError('Could not respond to the request', error);
+  markDataChanged();
+}
+
+async function removeFriend(friendshipId: string): Promise<void> {
+  const { error } = await supabase.rpc('remove_friend', { p_friendship_id: friendshipId });
+  if (error) throw new DataError('Could not remove this friend', error);
+  markDataChanged();
+}
+
+async function getChallenges(): Promise<ChallengeRow[]> {
+  return rpc<ChallengeRow[]>('Could not load challenges', 'get_my_challenges', {});
+}
+
+async function createChallenge(input: {
+  title: string;
+  metric: ChallengeMetric;
+  target: number;
+  subjectId: string | null;
+  durationDays: number;
+  inviteFriendshipIds: string[];
+}): Promise<void> {
+  await rpc('Could not create the challenge', 'create_study_challenge', {
+    p_title: input.title,
+    p_metric: input.metric,
+    p_target: input.target,
+    p_subject_id: input.subjectId,
+    p_duration_days: input.durationDays,
+    p_invite_friendship_ids: input.inviteFriendshipIds,
+  });
+  markDataChanged();
+}
+
+async function respondChallenge(challengeId: string, accept: boolean): Promise<void> {
+  const { error } = await supabase.rpc('respond_study_challenge', { p_challenge_id: challengeId, p_accept: accept });
+  if (error) throw new DataError('Could not respond to the challenge', error);
+  markDataChanged();
+}
+
+async function finishChallenge(challengeId: string): Promise<void> {
+  const { error } = await supabase.rpc('finish_study_challenge', { p_challenge_id: challengeId });
+  if (error) throw new DataError('Could not finish the challenge', error);
+  markDataChanged();
+}
+
+/** Scholar Score after each recorded session, oldest first (for progression). */
+async function getScholarProgression(limit: number = 30): Promise<{ at: string; score: number }[]> {
+  const rows = unwrap(
+    'Could not load your Scholar Score history',
     await supabase
-      .from('leaderboard_entries')
-      .select('*')
-      .eq('scope', scope)
-      .order('scholar_score', { ascending: false }),
-  ) as LeaderboardEntry[];
-}
-
-async function getOpportunities(): Promise<Opportunity[]> {
-  return unwrap(
-    'Could not load opportunities',
-    await supabase.from('opportunities').select('*').order('deadline', { ascending: true }),
-  ) as Opportunity[];
-}
-
-async function getFriends(): Promise<Friend[]> {
-  return unwrap(
-    'Could not load friends',
-    await supabase.from('friends').select('*').order('scholar_score', { ascending: false }),
-  ) as Friend[];
-}
-
-async function getChallenges(): Promise<Challenge[]> {
-  return unwrap(
-    'Could not load challenges',
-    await supabase.from('challenges').select('*').order('created_at', { ascending: false }),
-  ) as Challenge[];
-}
-
-async function getCompetitions(): Promise<Competition[]> {
-  return unwrap(
-    'Could not load competitions',
-    await supabase.from('competitions').select('*').order('created_at', { ascending: false }),
-  ) as Competition[];
-}
-
-async function getCompetitionResults(): Promise<CompetitionResult[]> {
-  return unwrap(
-    'Could not load competition results',
-    await supabase
-      .from('competition_results')
-      .select('*, competition:competitions(*)')
-      .eq('is_current_student', true),
-  ) as CompetitionResult[];
+      .from('study_sessions')
+      .select('ended_at, scholar_score_after')
+      .gte('engine_version', ENGINE_VERSION)
+      .eq('completed', true)
+      .order('ended_at', { ascending: false })
+      .limit(limit),
+  ) as { ended_at: string; scholar_score_after: number | null }[];
+  return rows
+    .filter((r) => r.scholar_score_after !== null)
+    .map((r) => ({ at: r.ended_at, score: Number(r.scholar_score_after) }))
+    .reverse();
 }
 
 const studentData = {
@@ -428,17 +515,27 @@ const studentData = {
   getSession,
   getSessionAnswers,
   getMasteryEvents,
+  getScholarProgression,
   startStudySession,
   startAssessment,
   gradeAssessment,
   recordSession,
   getAchievements,
   getLeaderboard,
-  getOpportunities,
+  getCompetitionOverview,
+  startCompetitionRound,
+  submitCompetitionRound,
+  getRoundLeaderboard,
+  getCompetitionHistory,
+  getMyOpportunities,
   getFriends,
+  sendFriendRequest,
+  respondFriendRequest,
+  removeFriend,
   getChallenges,
-  getCompetitions,
-  getCompetitionResults,
+  createChallenge,
+  respondChallenge,
+  finishChallenge,
 };
 
 export type StudentData = typeof studentData;

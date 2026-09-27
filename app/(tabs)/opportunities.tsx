@@ -28,11 +28,12 @@ import {
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
 import { useAsyncData } from '@/lib/useAsyncData';
-import { SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
+import { SectionHeader, Badge, ErrorState } from '@/components/ui';
 import { getStageLabel } from '@/lib/scoring';
-import type { Opportunity } from '@/lib/types';
+import type { Eligibility, EligibilityCheck, OpportunityMatch } from '@/lib/types';
 
 const OPPORTUNITY_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
+  Scholarship: GraduationCap,
   'Full Scholarship': GraduationCap,
   'Partial Scholarship': GraduationCap,
   Grant: Award,
@@ -43,33 +44,55 @@ const OPPORTUNITY_ICONS: Record<string, React.ComponentType<{ size?: number; col
   'Financial Award': Award,
 };
 
+const ELIGIBILITY_BADGE: Record<Eligibility, { label: string; bg: string; color: string }> = {
+  eligible: { label: 'ELIGIBLE', bg: Colors.success[100], color: Colors.success[700] },
+  may_be_eligible: { label: 'MAY BE ELIGIBLE', bg: Colors.primary[50], color: Colors.primary[700] },
+  not_eligible: { label: 'NOT ELIGIBLE', bg: Colors.neutral[100], color: Colors.neutral[600] },
+};
+
+const CHECK_SYMBOL: Record<EligibilityCheck['status'], string> = { met: '✓', not_met: '✕', unknown: '?' };
+
+/** Human-readable explanation of one server-computed eligibility check. */
+function checkText(c: EligibilityCheck): string {
+  switch (c.criterion) {
+    case 'stage':
+      return `Education stage: ${getStageLabel(String(c.required ?? ''))}`;
+    case 'country':
+      return c.status === 'unknown'
+        ? `Country: ${c.required} (set your country in your profile)`
+        : `Country: ${c.required}`;
+    case 'scholar_score':
+      return `Scholar Score ${Number(c.actual ?? 0).toFixed(1)} / ${c.required} required`;
+    case 'mastery':
+      return `Average mastery ${Math.round(Number(c.actual ?? 0))}% / ${c.required}% required`;
+    case 'subjects':
+      return c.status === 'met'
+        ? `Subjects: ${c.required}`
+        : `Subjects: ${c.required} (no sessions recorded in these subjects yet)`;
+    case 'qualification':
+      return c.status === 'unknown'
+        ? `Qualification in ${c.required} (not decided yet)`
+        : `Qualification in ${c.required}`;
+    default:
+      return String(c.criterion);
+  }
+}
+
+const providerLabel = (opp: OpportunityMatch) => {
+  if (opp.is_scholar_funded) return 'SCHOLAR-FUNDED';
+  if (opp.provider_type === 'external') return 'EXTERNAL';
+  return 'PARTNER';
+};
+
 export default function OpportunitiesScreen() {
   const data = useStudentData();
-  const [selected, setSelected] = useState<Opportunity | null>(null);
-  const query = useAsyncData(async () => {
-    const [opportunities, profile] = await Promise.all([data.getOpportunities(), data.getProfile()]);
-    return { opportunities, profile };
-  });
-  const opportunities = query.data?.opportunities ?? [];
-  const profile = query.data?.profile ?? null;
-
-  const checkEligibility = (opp: Opportunity) => {
-    if (!profile) return { eligible: false, reasons: [] as string[] };
-    const reasons: string[] = [];
-    if (profile.scholarScore < opp.min_scholar_score) {
-      reasons.push(`Scholar Score: ${profile.scholarScore.toFixed(1)} / ${opp.min_scholar_score} required`);
-    }
-    // min_mastery is a percentage, so compare it with the student's average mastery %.
-    if (profile.avgMastery < opp.min_mastery) {
-      reasons.push(`Average Mastery: ${Math.round(profile.avgMastery)}% / ${opp.min_mastery}% required`);
-    }
-    return { eligible: reasons.length === 0, reasons };
-  };
-
-  const providerLabel = (type: string) => {
-    if (type === 'scholar_funded') return 'SCHOLAR-FUNDED';
-    if (type === 'external') return 'EXTERNAL';
-    return 'PARTNER';
+  const [selected, setSelected] = useState<OpportunityMatch | null>(null);
+  // Eligibility is computed by the server from the student's real record.
+  const query = useAsyncData(data.getMyOpportunities);
+  const opportunities = query.data ?? [];
+  const counts = {
+    eligible: opportunities.filter((o) => o.eligibility === 'eligible').length,
+    may: opportunities.filter((o) => o.eligibility === 'may_be_eligible').length,
   };
 
   if (query.loading) {
@@ -140,13 +163,14 @@ export default function OpportunitiesScreen() {
 
       <SectionHeader
         title="Available Opportunities"
-        subtitle={`${opportunities.length} ${opportunities.length === 1 ? 'program' : 'programs'} listed`}
+        subtitle={`${opportunities.length} open · ${counts.eligible} eligible · ${counts.may} may be eligible`}
       />
 
       <View style={styles.opportunityList}>
         {opportunities.map((opp) => {
           const Icon = OPPORTUNITY_ICONS[opp.opportunity_type] || Briefcase;
-          const eligibility = checkEligibility(opp);
+          const badge = ELIGIBILITY_BADGE[opp.eligibility];
+          const blockers = opp.checks.filter((c) => c.status !== 'met');
 
           return (
             <TouchableOpacity
@@ -170,27 +194,15 @@ export default function OpportunitiesScreen() {
                       <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
                     )}
                     <Badge
-                      label={providerLabel(opp.provider_type)}
-                      backgroundColor={
-                        opp.provider_type === 'scholar_funded'
-                          ? Colors.accent[100]
-                          : Colors.neutral[100]
-                      }
-                      color={
-                        opp.provider_type === 'scholar_funded'
-                          ? Colors.accent[700]
-                          : Colors.neutral[600]
-                      }
+                      label={providerLabel(opp)}
+                      backgroundColor={opp.is_scholar_funded ? Colors.accent[100] : Colors.neutral[100]}
+                      color={opp.is_scholar_funded ? Colors.accent[700] : Colors.neutral[600]}
                     />
                   </View>
                   <Text style={styles.opportunityType}>{opp.opportunity_type}</Text>
                 </View>
-                <View>
-                  {eligibility.eligible ? (
-                    <CheckCircle2 size={20} color={Colors.success[500]} strokeWidth={2} />
-                  ) : (
-                    <Clock size={20} color={Colors.warning[500]} strokeWidth={2} />
-                  )}
+                <View testID={`eligibility-${opp.title}`}>
+                  <Badge label={badge.label} backgroundColor={badge.bg} color={badge.color} />
                 </View>
               </View>
 
@@ -201,7 +213,7 @@ export default function OpportunitiesScreen() {
                 <View style={styles.metaChip}>
                   <GraduationCap size={12} color={Colors.neutral[500]} strokeWidth={2} />
                   <Text style={styles.metaChipText}>
-                    {getStageLabel(opp.educational_stage || '')}
+                    {opp.educational_stage ? getStageLabel(opp.educational_stage) : 'All stages'}
                   </Text>
                 </View>
                 {opp.available_awards > 0 && (
@@ -212,37 +224,40 @@ export default function OpportunitiesScreen() {
                 )}
               </View>
 
-              {!eligibility.eligible && !!profile && (
-                <View style={styles.eligibilityProgress}>
-                  <View style={styles.eligibilityRow}>
-                    <Text style={styles.eligibilityLabel}>Your Score</Text>
-                    <Text style={styles.eligibilityValue}>
-                      {profile.scholarScore.toFixed(1)}
-                    </Text>
-                  </View>
-                  <View style={styles.eligibilityRow}>
-                    <Text style={styles.eligibilityLabel}>Required</Text>
-                    <Text style={styles.eligibilityValue}>
-                      {opp.min_scholar_score}
-                    </Text>
-                  </View>
-                  <ProgressBar
-                    value={profile.scholarScore}
-                    max={opp.min_scholar_score}
-                    color={eligibility.eligible ? Colors.success[500] : Colors.warning[500]}
-                    height={5}
-                    showValue
-                    label="Progress"
-                  />
+              {opp.deadline ? (
+                <View style={styles.deadlineRow}>
+                  <Calendar size={12} color={Colors.neutral[500]} strokeWidth={2} />
+                  <Text style={styles.metaChipText}>
+                    Deadline {new Date(opp.deadline).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  </Text>
                 </View>
-              )}
+              ) : null}
 
-              {eligibility.eligible && (
+              {opp.eligibility === 'eligible' ? (
                 <View style={styles.eligibleBadge}>
                   <CheckCircle2 size={14} color={Colors.success[600]} strokeWidth={2} />
-                  <Text style={styles.eligibleText}>You meet the requirements</Text>
+                  <Text style={styles.eligibleText}>
+                    {opp.checks.length > 0
+                      ? `Eligible because: ${opp.checks.map((c) => `✓ ${c.criterion.replace('_', ' ')}`).join('  ')}`
+                      : 'Open to all students'}
+                  </Text>
+                </View>
+              ) : (
+                <View style={styles.eligibilityProgress}>
+                  {blockers.slice(0, 2).map((c) => (
+                    <Text key={c.criterion} style={styles.reasonText}>
+                      {CHECK_SYMBOL[c.status]} {checkText(c)}
+                    </Text>
+                  ))}
                 </View>
               )}
+              {opp.selection_status ? (
+                <Badge
+                  label={opp.selection_status === 'awarded' ? 'AWARDED' : opp.selection_status === 'selected' ? 'SELECTED' : 'NOT SELECTED'}
+                  backgroundColor={Colors.accent[100]}
+                  color={Colors.accent[700]}
+                />
+              ) : null}
             </TouchableOpacity>
           );
         })}
@@ -300,9 +315,14 @@ export default function OpportunitiesScreen() {
                         <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
                       )}
                       <Badge
-                        label={providerLabel(selected.provider_type)}
+                        label={providerLabel(selected)}
                         backgroundColor={Colors.neutral[100]}
                         color={Colors.neutral[600]}
+                      />
+                      <Badge
+                        label={ELIGIBILITY_BADGE[selected.eligibility].label}
+                        backgroundColor={ELIGIBILITY_BADGE[selected.eligibility].bg}
+                        color={ELIGIBILITY_BADGE[selected.eligibility].color}
                       />
                     </View>
                   </View>
@@ -318,40 +338,23 @@ export default function OpportunitiesScreen() {
                   <View style={styles.modalSection}>
                     <Text style={styles.modalSectionTitle}>Eligibility</Text>
                     <View style={styles.eligibilityList}>
-                      <View style={styles.eligibilityItem}>
-                        <GraduationCap size={16} color={Colors.neutral[500]} strokeWidth={2} />
-                        <Text style={styles.eligibilityItemText}>
-                          {getStageLabel(selected.educational_stage || '')}
-                        </Text>
-                      </View>
-                      <View style={styles.eligibilityItem}>
-                        <TrendingUp size={16} color={Colors.neutral[500]} strokeWidth={2} />
-                        <Text style={styles.eligibilityItemText}>
-                          Scholar Score ≥ {selected.min_scholar_score}
-                        </Text>
-                      </View>
-                      <View style={styles.eligibilityItem}>
-                        <Award size={16} color={Colors.neutral[500]} strokeWidth={2} />
-                        <Text style={styles.eligibilityItemText}>
-                          Mastery ≥ {selected.min_mastery}%
-                        </Text>
-                      </View>
-                      {!!selected.subjects && selected.subjects.length > 0 && (
-                        <View style={styles.eligibilityItem}>
-                          <Briefcase size={16} color={Colors.neutral[500]} strokeWidth={2} />
-                          <Text style={styles.eligibilityItemText}>
-                            Subjects: {selected.subjects.join(', ')}
+                      {selected.checks.length === 0 ? (
+                        <Text style={styles.eligibilityItemText}>No requirements — open to all students.</Text>
+                      ) : null}
+                      {selected.checks.map((c) => (
+                        <View key={c.criterion} style={styles.eligibilityItem}>
+                          <Text
+                            style={[
+                              styles.checkSymbol,
+                              c.status === 'met' && { color: Colors.success[600] },
+                              c.status === 'not_met' && { color: Colors.error[600] },
+                            ]}
+                          >
+                            {CHECK_SYMBOL[c.status]}
                           </Text>
+                          <Text style={styles.eligibilityItemText}>{checkText(c)}</Text>
                         </View>
-                      )}
-                      {!!selected.countries && selected.countries.length > 0 && !selected.countries.includes('Global') && (
-                        <View style={styles.eligibilityItem}>
-                          <MapPin size={16} color={Colors.neutral[500]} strokeWidth={2} />
-                          <Text style={styles.eligibilityItemText}>
-                            {selected.countries.join(', ')}
-                          </Text>
-                        </View>
-                      )}
+                      ))}
                     </View>
                   </View>
 
@@ -392,32 +395,30 @@ export default function OpportunitiesScreen() {
                     </View>
                   )}
 
-                  {(() => {
-                    const eligibility = checkEligibility(selected);
-                    if (eligibility.eligible) {
-                      return (
-                        <View style={styles.eligibleBanner}>
-                          <CheckCircle2 size={18} color={Colors.success[600]} strokeWidth={2} />
-                          <Text style={styles.eligibleBannerText}>
-                            You meet the eligibility requirements
-                          </Text>
-                        </View>
-                      );
-                    }
-                    return (
-                      <View style={styles.notEligibleBanner}>
-                        {eligibility.reasons.map((r, i) => (
-                          <View key={i} style={styles.reasonRow}>
-                            <XCircle size={16} color={Colors.warning[500]} strokeWidth={2} />
-                            <Text style={styles.reasonText}>{r}</Text>
-                          </View>
-                        ))}
-                        <Text style={styles.encourageText}>
-                          Keep studying and proving what you know to reach this opportunity.
+                  {selected.eligibility === 'eligible' ? (
+                    <View style={styles.eligibleBanner}>
+                      <CheckCircle2 size={18} color={Colors.success[600]} strokeWidth={2} />
+                      <Text style={styles.eligibleBannerText}>You meet the listed requirements</Text>
+                    </View>
+                  ) : (
+                    <View style={styles.notEligibleBanner}>
+                      <View style={styles.reasonRow}>
+                        {selected.eligibility === 'not_eligible' ? (
+                          <XCircle size={16} color={Colors.warning[500]} strokeWidth={2} />
+                        ) : (
+                          <Clock size={16} color={Colors.primary[500]} strokeWidth={2} />
+                        )}
+                        <Text style={styles.reasonText}>
+                          {selected.eligibility === 'not_eligible'
+                            ? 'You do not meet every requirement yet.'
+                            : 'Some requirements cannot be confirmed from your record yet.'}
                         </Text>
                       </View>
-                    );
-                  })()}
+                      <Text style={styles.encourageText}>
+                        Keep studying and proving what you know. Meeting the requirements does not guarantee selection.
+                      </Text>
+                    </View>
+                  )}
                 </ScrollView>
 
                 <View style={styles.modalActions}>
@@ -449,6 +450,19 @@ export default function OpportunitiesScreen() {
 }
 
 const styles = StyleSheet.create({
+  deadlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 6,
+  },
+  checkSymbol: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 14,
+    color: Colors.primary[500],
+    width: 16,
+    textAlign: 'center',
+  },
   container: {
     flex: 1,
     backgroundColor: Colors.neutral[50],

@@ -4,6 +4,7 @@ import {
   BookOpen,
   Trophy,
   Briefcase,
+  Library,
   User,
 } from 'lucide-react-native';
 import { Colors } from '@/lib/theme';
@@ -56,6 +57,13 @@ export default function TabLayout() {
         options={{
           title: 'Opportunity',
           tabBarIcon: ({ size, color }) => <Briefcase size={size} color={color} strokeWidth={2} />,
+        }}
+      />
+      <Tabs.Screen
+        name="resources"
+        options={{
+          title: 'Resources',
+          tabBarIcon: ({ size, color }) => <Library size={size} color={color} strokeWidth={2} />,
         }}
       />
       <Tabs.Screen

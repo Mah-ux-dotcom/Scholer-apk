@@ -122,7 +122,8 @@ test('14. a legitimate authenticated study session saves with server-computed re
   assert.equal(session.engine_version, 2);
   assert.equal(session.streak_after, 1);
   assert.equal(Number(session.scholar_score_before), 0);
-  assert.equal(Number(session.scholar_score_after), Number(session.session_score));
+  // Phase 3: Scholar = Performance × min(1, sessions / 5) → one session counts 20%.
+  assert.equal(Number(session.scholar_score_after), Math.round(Number(session.session_score) * 0.2 * 10) / 10);
   const answers = await asUser(db, userA, async (tx) =>
     (await tx.query(`SELECT * FROM assessment_answers WHERE session_id = $1 ORDER BY position`, [result.session_id])).rows);
   assert.equal(answers.length, 5);
@@ -136,7 +137,9 @@ test('14. a legitimate authenticated study session saves with server-computed re
   assert.equal(stats.total_sessions, 1);
   assert.equal(Number(stats.total_study_seconds), 1500);
   assert.equal(stats.streak, 1);
-  assert.equal(Number(stats.scholar_score), Number(session.session_score));
+  assert.equal(Number(stats.scholar_score), Number(session.scholar_score_after));
+  assert.equal(Number(stats.performance_score), Number(session.session_score));
+  assert.equal(stats.evidence_sessions, 1);
 });
 
 test('2. user A cannot read user B private records', async () => {
