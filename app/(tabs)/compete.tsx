@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -7,7 +7,6 @@ import {
   TouchableOpacity,
   Platform,
   RefreshControl,
-  SectionList,
 } from 'react-native';
 import { useRouter } from 'expo-router';
 import {
@@ -15,16 +14,16 @@ import {
   Globe,
   Flag,
   Users,
-  ChevronRight,
-  TrendingDown,
   Target,
   ArrowRight,
-  Briefcase,
+  Flame,
+  Brain,
+  TrendingUp,
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
-import { Card, SectionHeader, Badge, EmptyState } from '@/components/ui';
-import type { LeaderboardEntry, Competition, CompetitionResult, Friend } from '@/lib/types';
+import { useAsyncData } from '@/lib/useAsyncData';
+import { Card, SectionHeader, Badge, ErrorState } from '@/components/ui';
 
 type Tab = 'global' | 'national' | 'friends';
 
@@ -32,82 +31,86 @@ export default function CompeteScreen() {
   const router = useRouter();
   const data = useStudentData();
   const [activeTab, setActiveTab] = useState<Tab>('global');
-  const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
-  const [friends, setFriends] = useState<Friend[]>([]);
-  const [competitions, setCompetitions] = useState<Competition[]>([]);
-  const [compResults, setCompResults] = useState<CompetitionResult[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadData = useCallback(async () => {
-    const [global, national, fr, comps, results] = await Promise.all([
+  const query = useAsyncData(async () => {
+    const [profile, global, national, friends, competitions, compResults] = await Promise.all([
+      data.getProfile(),
       data.getLeaderboard('global'),
       data.getLeaderboard('national'),
       data.getFriends(),
       data.getCompetitions(),
       data.getCompetitionResults(),
     ]);
-    setEntries(activeTab === 'global' ? global : national);
-    setFriends(fr);
-    setCompetitions(comps);
-    setCompResults(results);
-    setLoading(false);
-  }, [data, activeTab]);
+    return { profile, global, national, friends, competitions, compResults };
+  });
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
+  if (!query.data) {
+    return (
+      <View style={[styles.container, styles.centered]}>
+        {query.loading ? (
+          <Text style={styles.loadingText}>Loading rankings...</Text>
+        ) : (
+          <ErrorState message={query.error?.message ?? 'Could not load rankings'} onRetry={query.reload} />
+        )}
+      </View>
+    );
+  }
 
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
-
-  const switchTab = async (tab: Tab) => {
-    setActiveTab(tab);
-    setLoading(true);
-    if (tab === 'global') {
-      const g = await data.getLeaderboard('global');
-      setEntries(g);
-    } else if (tab === 'national') {
-      const n = await data.getLeaderboard('national');
-      setEntries(n);
-    }
-    setLoading(false);
-  };
-
-  const myEntry = entries.find((e) => e.is_current_student);
-  const myRank = myEntry ? entries.findIndex((e) => e.is_current_student) + 1 : 0;
+  const { profile, friends, competitions, compResults } = query.data;
+  // Demo leaderboard only: the seeded "current student" row is excluded so demo
+  // data is never presented as the student's real rank (real ranking: Phase 3).
+  const entries = (activeTab === 'national' ? query.data.national : query.data.global).filter(
+    (e) => !e.is_current_student,
+  );
   const topThree = entries.slice(0, 3);
   const restEntries = entries.slice(3);
   const currentComp = competitions[0];
   const currentResult = compResults[0];
-
-  const sections = [
-    {
-      title: 'Top 3',
-      data: topThree,
-      type: 'top' as const,
-    },
-    {
-      title: 'All Rankings',
-      data: restEntries,
-      type: 'rest' as const,
-    },
-  ];
 
   return (
     <ScrollView
       style={styles.container}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={<RefreshControl refreshing={query.refreshing} onRefresh={query.refresh} />}
     >
+      {query.error ? <ErrorState compact message={query.error.message} onRetry={query.reload} /> : null}
       <Text style={styles.pageTitle}>Compete</Text>
       <Text style={styles.pageSubtitle}>
-        Your ranking reflects demonstrated academic performance
+        Your ranking will reflect demonstrated academic performance
       </Text>
+
+      <View style={styles.performanceCard}>
+        <View style={styles.performanceHeader}>
+          <Text style={styles.performanceTitle}>Your Performance</Text>
+          <Badge label="YOUR REAL DATA" backgroundColor={Colors.success[100]} color={Colors.success[700]} />
+        </View>
+        <View style={styles.performanceRow}>
+          <View style={styles.performanceItem}>
+            <TrendingUp size={16} color={Colors.primary[500]} strokeWidth={2} />
+            <Text style={styles.performanceValue}>{profile.scholarScore.toFixed(1)}</Text>
+            <Text style={styles.performanceLabel}>Scholar</Text>
+          </View>
+          <View style={styles.performanceItem}>
+            <Target size={16} color={Colors.success[500]} strokeWidth={2} />
+            <Text style={styles.performanceValue}>{profile.focusScore.toFixed(1)}</Text>
+            <Text style={styles.performanceLabel}>Focus /30</Text>
+          </View>
+          <View style={styles.performanceItem}>
+            <Brain size={16} color={Colors.accent[500]} strokeWidth={2} />
+            <Text style={styles.performanceValue}>{profile.masteryScore.toFixed(1)}</Text>
+            <Text style={styles.performanceLabel}>Mastery /70</Text>
+          </View>
+          <View style={styles.performanceItem}>
+            <Flame size={16} color={Colors.warning[500]} strokeWidth={2} />
+            <Text style={styles.performanceValue}>{profile.streak}</Text>
+            <Text style={styles.performanceLabel}>Streak</Text>
+          </View>
+        </View>
+        <Text style={styles.performanceNote}>
+          {profile.totalSessions} completed {profile.totalSessions === 1 ? 'session' : 'sessions'} · Your
+          global rank will appear when live rankings launch.
+        </Text>
+      </View>
 
       <View style={styles.competitionCard}>
         <View style={styles.competitionHeader}>
@@ -151,9 +154,9 @@ export default function CompeteScreen() {
           </View>
         </View>
 
-        {currentResult && (
+        {currentResult ? (
           <View style={styles.yourStatus}>
-            <Text style={styles.yourStatusLabel}>Your Position</Text>
+            <Text style={styles.yourStatusLabel}>Sample position (demo)</Text>
             <Text style={styles.yourStatusRank}>
               #{currentResult.rank.toLocaleString()}
             </Text>
@@ -163,12 +166,12 @@ export default function CompeteScreen() {
               <Badge label="NOT QUALIFIED" backgroundColor={Colors.neutral[100]} color={Colors.neutral[500]} />
             )}
           </View>
-        )}
+        ) : null}
 
-        {!currentResult?.qualified && currentResult && (
+        {currentResult && !currentResult.qualified ? (
           <View style={styles.notQualifiedCard}>
             <Text style={styles.notQualifiedTitle}>
-              You didn't qualify for this season's Global Opportunity Competition.
+              Demo example: a student who doesn't qualify for this season's competition.
             </Text>
             <Text style={styles.notQualifiedSubtitle}>
               Your journey continues.
@@ -182,37 +185,40 @@ export default function CompeteScreen() {
               <ArrowRight size={16} color={Colors.primary[600]} strokeWidth={2.5} />
             </TouchableOpacity>
           </View>
-        )}
+        ) : null}
       </View>
+
+      <SectionHeader title="Demo Leaderboard" subtitle="Sample data — not live rankings" />
 
       <View style={styles.tabContainer}>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'global' && styles.tabActive]}
-          onPress={() => switchTab('global')}
+          onPress={() => setActiveTab('global')}
         >
           <Globe size={16} color={activeTab === 'global' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
           <Text style={[styles.tabText, activeTab === 'global' && styles.tabTextActive]}>Global</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'national' && styles.tabActive]}
-          onPress={() => switchTab('national')}
+          onPress={() => setActiveTab('national')}
         >
           <Flag size={16} color={activeTab === 'national' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
           <Text style={[styles.tabText, activeTab === 'national' && styles.tabTextActive]}>National</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.tab, activeTab === 'friends' && styles.tabActive]}
-          onPress={() => switchTab('friends')}
+          onPress={() => setActiveTab('friends')}
         >
           <Users size={16} color={activeTab === 'friends' ? Colors.primary[600] : Colors.neutral[400]} strokeWidth={2} />
           <Text style={[styles.tabText, activeTab === 'friends' && styles.tabTextActive]}>Friends</Text>
         </TouchableOpacity>
       </View>
 
-      {loading ? (
-        <Text style={styles.loadingText}>Loading rankings...</Text>
-      ) : activeTab === 'friends' ? (
+      {activeTab === 'friends' ? (
         <View style={styles.friendsList}>
+          {friends.length === 0 ? (
+            <Text style={styles.loadingText}>No friends yet.</Text>
+          ) : null}
           {friends.map((friend, i) => (
             <View key={friend.id} style={styles.leaderboardRow}>
               <View style={styles.rankContainer}>
@@ -226,18 +232,18 @@ export default function CompeteScreen() {
               </View>
               <View style={styles.leaderboardRight}>
                 <Text style={styles.leaderboardScore}>
-                  {friend.scholar_score.toFixed(1)}
+                  {Number(friend.scholar_score).toFixed(1)}
                 </Text>
-                {friend.status === 'pending' && (
+                {friend.status === 'pending' ? (
                   <Badge label="PENDING" size="sm" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
-                )}
+                ) : null}
               </View>
             </View>
           ))}
         </View>
       ) : (
         <>
-          {topThree.length > 0 && (
+          {topThree.length > 0 ? (
             <View style={styles.podiumContainer}>
               {topThree.map((entry, i) => (
                 <View
@@ -256,71 +262,39 @@ export default function CompeteScreen() {
                     {entry.student_name}
                   </Text>
                   <Text style={styles.podiumScore}>
-                    {entry.scholar_score.toFixed(1)}
+                    {Number(entry.scholar_score).toFixed(1)}
                   </Text>
                 </View>
               ))}
             </View>
-          )}
+          ) : null}
 
           <Card padding={Spacing.sm} style={styles.leaderboardCard}>
             {restEntries.map((entry, i) => {
               const rank = i + 4;
-              const isMe = entry.is_current_student;
               return (
-                <View
-                  key={entry.id}
-                  style={[
-                    styles.leaderboardRow,
-                    isMe && styles.leaderboardRowMe,
-                  ]}
-                >
+                <View key={entry.id} style={styles.leaderboardRow}>
                   <View style={styles.rankContainer}>
-                    <Text style={[styles.rankNumber, isMe && styles.rankNumberMe]}>
-                      {rank}
-                    </Text>
+                    <Text style={styles.rankNumber}>{rank}</Text>
                   </View>
                   <View style={styles.leaderboardInfo}>
-                    <Text style={[styles.leaderboardName, isMe && styles.leaderboardNameMe]}>
-                      {entry.student_name}
-                      {isMe && ' (You)'}
-                    </Text>
+                    <Text style={styles.leaderboardName}>{entry.student_name}</Text>
                     <Text style={styles.leaderboardCountry}>
                       {countryCodeToEmoji(entry.country_code || '')} {entry.country}
                     </Text>
                   </View>
-                  <Text style={[styles.leaderboardScore, isMe && styles.leaderboardScoreMe]}>
-                    {entry.scholar_score.toFixed(1)}
-                  </Text>
+                  <Text style={styles.leaderboardScore}>{Number(entry.scholar_score).toFixed(1)}</Text>
                 </View>
               );
             })}
           </Card>
-
-          {myEntry && myRank > 20 && (
-            <View style={styles.myPositionCard}>
-              <View style={styles.myPositionRow}>
-                <View style={styles.rankContainer}>
-                  <Text style={styles.myPositionRank}>#{myRank}</Text>
-                </View>
-                <View style={styles.leaderboardInfo}>
-                  <Text style={styles.myPositionName}>{myEntry.student_name} (You)</Text>
-                  <Text style={styles.leaderboardCountry}>
-                    {countryCodeToEmoji(myEntry.country_code || '')} {myEntry.country}
-                  </Text>
-                </View>
-                <Text style={styles.myPositionScore}>
-                  {myEntry.scholar_score.toFixed(1)}
-                </Text>
-              </View>
-            </View>
-          )}
         </>
       )}
 
       <View style={styles.trustNote}>
         <Text style={styles.trustNoteText}>
-          Rankings are evidence-based. Purchasing cannot buy rank or points.
+          Leaderboard entries above are demo data. Rankings will be evidence-based — purchasing
+          cannot buy rank or points.
         </Text>
       </View>
 
@@ -339,6 +313,55 @@ function countryCodeToEmoji(code: string): string {
 }
 
 const styles = StyleSheet.create({
+  centered: {
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  performanceCard: {
+    backgroundColor: Colors.neutral[0],
+    borderRadius: Radius.xl,
+    padding: Spacing.lg,
+    borderWidth: 1,
+    borderColor: Colors.success[200],
+    marginBottom: Spacing.lg,
+  },
+  performanceHeader: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: Spacing.md,
+  },
+  performanceTitle: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 16,
+    color: Colors.neutral[900],
+  },
+  performanceRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+  },
+  performanceItem: {
+    flex: 1,
+    alignItems: 'center',
+    gap: 2,
+  },
+  performanceValue: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 18,
+    color: Colors.neutral[900],
+  },
+  performanceLabel: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 11,
+    color: Colors.neutral[500],
+  },
+  performanceNote: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 12,
+    color: Colors.neutral[500],
+    marginTop: Spacing.md,
+    textAlign: 'center',
+  },
   container: {
     flex: 1,
     backgroundColor: Colors.neutral[50],

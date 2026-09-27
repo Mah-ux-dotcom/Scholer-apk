@@ -24,7 +24,6 @@ import {
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { Card } from '@/components/ui';
-import { useStudentData } from '@/lib/useStudentData';
 
 const PRO_FEATURES = [
   { icon: Brain, title: 'Advanced Assessments', description: 'Deeper question banks with adaptive difficulty' },
@@ -69,30 +68,17 @@ const PLANS = [
 
 export default function ProScreen() {
   const router = useRouter();
-  const data = useStudentData();
   const [selectedPlan, setSelectedPlan] = useState('yearly');
-  const [purchasing, setPurchasing] = useState(false);
 
-  const handlePurchase = useCallback(async () => {
-    setPurchasing(true);
-    // RevenueCat integration point:
-    // In production, this would call Purchases.purchasePackage() with the selected plan.
-    // RevenueCat API keys are configured via environment variables:
-    //   EXPO_PUBLIC_REVENUECAT_API_KEY_IOS / EXPO_PUBLIC_REVENUECAT_API_KEY_ANDROID
-    // The actual SDK (react-native-purchases) requires a native build (EAS/Dev Client).
-    // See: https://www.revenuecat.com/docs/getting-started/installation/expo
-
-    // For the prototype, simulate the purchase flow:
-    setTimeout(async () => {
-      await data.updateProfile({ isPro: true });
-      setPurchasing(false);
-      Alert.alert(
-        'SCHOLAR PRO Activated',
-        'Welcome to SCHOLAR PRO. All premium features are now unlocked.',
-        [{ text: 'Continue', onPress: () => router.replace('/(tabs)/profile') }],
-      );
-    }, 1500);
-  }, [data, router]);
+  const handlePurchase = useCallback(() => {
+    // RevenueCat integration point (later phase). Pro status can only be
+    // granted by a trusted server path, never by the client, so there is no
+    // simulated activation here.
+    Alert.alert(
+      'Coming soon',
+      "SCHOLAR PRO purchases aren't available yet. No payment was taken and nothing has changed on your account.",
+    );
+  }, []);
 
   return (
     <View style={styles.container}>
@@ -184,24 +170,23 @@ export default function ProScreen() {
         <TouchableOpacity
           style={styles.purchaseButton}
           onPress={handlePurchase}
-          disabled={purchasing}
           activeOpacity={0.85}
         >
           <Crown size={20} color={Colors.neutral[0]} strokeWidth={2} />
           <Text style={styles.purchaseButtonText}>
-            {purchasing ? 'PROCESSING...' : 'START FREE TRIAL'}
+            COMING SOON
           </Text>
         </TouchableOpacity>
 
         <Text style={styles.trialText}>
-          7-day free trial. Cancel anytime. No commitment.
+          Purchases are not available yet.
         </Text>
 
         <View style={styles.trustSection}>
           <View style={styles.trustRow}>
             <Shield size={14} color={Colors.neutral[400]} strokeWidth={2} />
             <Text style={styles.trustText}>
-              Payment is processed securely by RevenueCat
+              Payments will be processed securely by RevenueCat
             </Text>
           </View>
           <View style={styles.trustRow}>

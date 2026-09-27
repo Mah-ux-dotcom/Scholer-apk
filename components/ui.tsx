@@ -1,4 +1,4 @@
-import { StyleSheet, View, Text, ViewStyle } from 'react-native';
+import { StyleSheet, View, Text, TouchableOpacity, ViewStyle } from 'react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 
 interface CardProps {
@@ -25,13 +25,13 @@ export function SectionHeader({ title, subtitle, action, onAction }: SectionHead
     <View style={styles.sectionHeader}>
       <View style={styles.sectionHeaderLeft}>
         <Text style={styles.sectionTitle}>{title}</Text>
-        {subtitle && <Text style={styles.sectionSubtitle}>{subtitle}</Text>}
+        {subtitle ? <Text style={styles.sectionSubtitle}>{subtitle}</Text> : null}
       </View>
-      {action && (
+      {action ? (
         <Text style={styles.sectionAction} onPress={onAction}>
           {action}
         </Text>
-      )}
+      ) : null}
     </View>
   );
 }
@@ -84,19 +84,19 @@ export function ProgressBar({
   showValue = false,
   label,
 }: ProgressBarProps) {
-  const progress = Math.min(value / max, 1);
+  const progress = max > 0 ? Math.min(Math.max(value / max, 0), 1) : 0;
   return (
     <View style={styles.progressContainer}>
-      {label && (
+      {label ? (
         <View style={styles.progressLabelRow}>
           <Text style={styles.progressLabel}>{label}</Text>
-          {showValue && (
+          {showValue ? (
             <Text style={styles.progressValue}>
               {value.toFixed(1)} / {max}
             </Text>
-          )}
+          ) : null}
         </View>
-      )}
+      ) : null}
       <View style={[styles.progressTrack, { height }]}>
         <View
           style={[
@@ -119,7 +119,7 @@ interface StatItemProps {
 export function StatItem({ label, value, icon, color }: StatItemProps) {
   return (
     <View style={styles.statItem}>
-      {icon && <View style={styles.statIcon}>{icon}</View>}
+      {icon ? <View style={styles.statIcon}>{icon}</View> : null}
       <Text style={[styles.statValue, color ? { color } : undefined]}>{value}</Text>
       <Text style={styles.statLabel}>{label}</Text>
     </View>
@@ -135,9 +135,30 @@ interface EmptyStateProps {
 export function EmptyState({ title, message, icon }: EmptyStateProps) {
   return (
     <View style={styles.emptyState}>
-      {icon && <View style={styles.emptyIcon}>{icon}</View>}
+      {icon ? <View style={styles.emptyIcon}>{icon}</View> : null}
       <Text style={styles.emptyTitle}>{title}</Text>
       <Text style={styles.emptyMessage}>{message}</Text>
+    </View>
+  );
+}
+
+interface ErrorStateProps {
+  message: string;
+  onRetry?: () => void;
+  compact?: boolean;
+}
+
+/** Shows a data error with an optional retry action. */
+export function ErrorState({ message, onRetry, compact = false }: ErrorStateProps) {
+  return (
+    <View style={[styles.errorState, compact && styles.errorStateCompact]}>
+      <Text style={styles.errorTitle}>Something went wrong</Text>
+      <Text style={styles.errorMessage}>{message}</Text>
+      {onRetry ? (
+        <TouchableOpacity style={styles.errorButton} onPress={onRetry} activeOpacity={0.8}>
+          <Text style={styles.errorButtonText}>TRY AGAIN</Text>
+        </TouchableOpacity>
+      ) : null}
     </View>
   );
 }
@@ -249,5 +270,45 @@ const styles = StyleSheet.create({
     color: Colors.neutral[500],
     textAlign: 'center',
     lineHeight: 20,
+  },
+  errorState: {
+    backgroundColor: Colors.error[50],
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: Colors.error[200],
+    padding: Spacing.lg,
+    margin: Spacing.md,
+    alignItems: 'center',
+  },
+  errorStateCompact: {
+    margin: 0,
+    marginBottom: Spacing.md,
+    padding: Spacing.md,
+  },
+  errorTitle: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 15,
+    color: Colors.error[700],
+    marginBottom: 4,
+  },
+  errorMessage: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.error[700],
+    textAlign: 'center',
+    lineHeight: 19,
+  },
+  errorButton: {
+    marginTop: Spacing.md,
+    backgroundColor: Colors.error[600],
+    borderRadius: Radius.md,
+    paddingVertical: 8,
+    paddingHorizontal: Spacing.lg,
+  },
+  errorButtonText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 12,
+    color: Colors.neutral[0],
+    letterSpacing: 0.5,
   },
 });

@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -27,9 +27,10 @@ import {
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
-import { Card, SectionHeader, Badge, ProgressBar, EmptyState } from '@/components/ui';
+import { useAsyncData } from '@/lib/useAsyncData';
+import { SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
 import { getStageLabel } from '@/lib/scoring';
-import type { Opportunity, StudentProfile } from '@/lib/types';
+import type { Opportunity } from '@/lib/types';
 
 const OPPORTUNITY_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
   'Full Scholarship': GraduationCap,
@@ -44,28 +45,13 @@ const OPPORTUNITY_ICONS: Record<string, React.ComponentType<{ size?: number; col
 
 export default function OpportunitiesScreen() {
   const data = useStudentData();
-  const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
   const [selected, setSelected] = useState<Opportunity | null>(null);
-
-  const loadData = useCallback(async () => {
-    const [opps, p] = await Promise.all([data.getOpportunities(), data.getProfile()]);
-    setOpportunities(opps);
-    setProfile(p);
-    setLoading(false);
-  }, [data]);
-
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
+  const query = useAsyncData(async () => {
+    const [opportunities, profile] = await Promise.all([data.getOpportunities(), data.getProfile()]);
+    return { opportunities, profile };
+  });
+  const opportunities = query.data?.opportunities ?? [];
+  const profile = query.data?.profile ?? null;
 
   const checkEligibility = (opp: Opportunity) => {
     if (!profile) return { eligible: false, reasons: [] as string[] };
@@ -73,8 +59,9 @@ export default function OpportunitiesScreen() {
     if (profile.scholarScore < opp.min_scholar_score) {
       reasons.push(`Scholar Score: ${profile.scholarScore.toFixed(1)} / ${opp.min_scholar_score} required`);
     }
-    if (profile.masteryScore < opp.min_mastery) {
-      reasons.push(`Mastery Score: ${profile.masteryScore} / ${opp.min_mastery} required`);
+    // min_mastery is a percentage, so compare it with the student's average mastery %.
+    if (profile.avgMastery < opp.min_mastery) {
+      reasons.push(`Average Mastery: ${Math.round(profile.avgMastery)}% / ${opp.min_mastery}% required`);
     }
     return { eligible: reasons.length === 0, reasons };
   };
@@ -85,10 +72,18 @@ export default function OpportunitiesScreen() {
     return 'PARTNER';
   };
 
-  if (loading) {
+  if (query.loading) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.loadingText}>Loading opportunities...</Text>
+      </View>
+    );
+  }
+
+  if (!query.data) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState message={query.error?.message ?? 'Could not load opportunities'} onRetry={query.reload} />
       </View>
     );
   }
@@ -98,8 +93,9 @@ export default function OpportunitiesScreen() {
       style={styles.container}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={<RefreshControl refreshing={query.refreshing} onRefresh={query.refresh} />}
     >
+      {query.error ? <ErrorState compact message={query.error.message} onRetry={query.reload} /> : null}
       <Text style={styles.pageTitle}>Opportunity Hub</Text>
       <Text style={styles.pageSubtitle}>
         Your academic record connects you to real educational opportunities
@@ -144,16 +140,13 @@ export default function OpportunitiesScreen() {
 
       <SectionHeader
         title="Available Opportunities"
-        subtitle={`${opportunities.length} programs matching your stage`}
+        subtitle={`${opportunities.length} ${opportunities.length === 1 ? 'program' : 'programs'} listed`}
       />
 
       <View style={styles.opportunityList}>
         {opportunities.map((opp) => {
           const Icon = OPPORTUNITY_ICONS[opp.opportunity_type] || Briefcase;
           const eligibility = checkEligibility(opp);
-          const scoreProgress = profile
-            ? (profile.scholarScore / opp.min_scholar_score) * 100
-            : 0;
 
           return (
             <TouchableOpacity
@@ -173,7 +166,7 @@ export default function OpportunitiesScreen() {
                 </View>
                 <View style={styles.opportunityHeaderInfo}>
                   <View style={styles.opportunityBadges}>
-                    {opp.is_demo && (
+                    {!!opp.is_demo && (
                       <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
                     )}
                     <Badge
@@ -211,7 +204,7 @@ export default function OpportunitiesScreen() {
                     {getStageLabel(opp.educational_stage || '')}
                   </Text>
                 </View>
-                {opp.available_awards && (
+                {opp.available_awards > 0 && (
                   <View style={styles.metaChip}>
                     <Users size={12} color={Colors.neutral[500]} strokeWidth={2} />
                     <Text style={styles.metaChipText}>{opp.available_awards} awards</Text>
@@ -219,7 +212,7 @@ export default function OpportunitiesScreen() {
                 )}
               </View>
 
-              {!eligibility.eligible && profile && (
+              {!eligibility.eligible && !!profile && (
                 <View style={styles.eligibilityProgress}>
                   <View style={styles.eligibilityRow}>
                     <Text style={styles.eligibilityLabel}>Your Score</Text>
@@ -303,7 +296,7 @@ export default function OpportunitiesScreen() {
                       })()}
                     </View>
                     <View style={styles.modalBadges}>
-                      {selected.is_demo && (
+                      {!!selected.is_demo && (
                         <Badge label="DEMO" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
                       )}
                       <Badge
@@ -318,7 +311,7 @@ export default function OpportunitiesScreen() {
                   <Text style={styles.modalProvider}>{selected.provider}</Text>
                   <Text style={styles.modalType}>{selected.opportunity_type}</Text>
 
-                  {selected.description && (
+                  {!!selected.description && (
                     <Text style={styles.modalDescription}>{selected.description}</Text>
                   )}
 
@@ -343,7 +336,7 @@ export default function OpportunitiesScreen() {
                           Mastery ≥ {selected.min_mastery}%
                         </Text>
                       </View>
-                      {selected.subjects && selected.subjects.length > 0 && (
+                      {!!selected.subjects && selected.subjects.length > 0 && (
                         <View style={styles.eligibilityItem}>
                           <Briefcase size={16} color={Colors.neutral[500]} strokeWidth={2} />
                           <Text style={styles.eligibilityItemText}>
@@ -351,7 +344,7 @@ export default function OpportunitiesScreen() {
                           </Text>
                         </View>
                       )}
-                      {selected.countries && selected.countries.length > 0 && !selected.countries.includes('Global') && (
+                      {!!selected.countries && selected.countries.length > 0 && !selected.countries.includes('Global') && (
                         <View style={styles.eligibilityItem}>
                           <MapPin size={16} color={Colors.neutral[500]} strokeWidth={2} />
                           <Text style={styles.eligibilityItemText}>
@@ -364,19 +357,19 @@ export default function OpportunitiesScreen() {
 
                   <View style={styles.modalSection}>
                     <Text style={styles.modalSectionTitle}>Details</Text>
-                    {selected.funding_benefit && (
+                    {!!selected.funding_benefit && (
                       <View style={styles.detailRow}>
                         <Text style={styles.detailLabel}>Benefit</Text>
                         <Text style={styles.detailValue}>{selected.funding_benefit}</Text>
                       </View>
                     )}
-                    {selected.available_awards && (
+                    {selected.available_awards > 0 && (
                       <View style={styles.detailRow}>
                         <Text style={styles.detailLabel}>Awards</Text>
                         <Text style={styles.detailValue}>{selected.available_awards} available</Text>
                       </View>
                     )}
-                    {selected.deadline && (
+                    {!!selected.deadline && (
                       <View style={styles.detailRow}>
                         <Text style={styles.detailLabel}>Deadline</Text>
                         <Text style={styles.detailValue}>
@@ -390,7 +383,7 @@ export default function OpportunitiesScreen() {
                     )}
                   </View>
 
-                  {selected.application_instructions && (
+                  {!!selected.application_instructions && (
                     <View style={styles.modalSection}>
                       <Text style={styles.modalSectionTitle}>How to Apply</Text>
                       <Text style={styles.modalInstructions}>
@@ -435,7 +428,7 @@ export default function OpportunitiesScreen() {
                   >
                     <Text style={styles.closeButtonText}>CLOSE</Text>
                   </TouchableOpacity>
-                  {selected.application_url && (
+                  {!!selected.application_url && (
                     <TouchableOpacity
                       style={styles.applyButton}
                       onPress={() => Linking.openURL(selected.application_url!)}

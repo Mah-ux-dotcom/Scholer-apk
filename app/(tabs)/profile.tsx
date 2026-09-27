@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useState } from 'react';
 import {
   StyleSheet,
   View,
@@ -32,17 +32,12 @@ import {
 } from 'lucide-react-native';
 import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { useStudentData } from '@/lib/useStudentData';
-import { ScoreRing, ProgressRing } from '@/components/ScoreRing';
-import { Card, SectionHeader, Badge, ProgressBar, StatItem } from '@/components/ui';
-import { getStageLabel, formatDuration } from '@/lib/scoring';
-import type {
-  StudentProfile,
-  MasteryRecord,
-  StudySession,
-  Achievement,
-  Friend,
-  Challenge,
-} from '@/lib/types';
+import { useAuth } from '@/lib/auth';
+import { useAsyncData } from '@/lib/useAsyncData';
+import { ScoreRing } from '@/components/ScoreRing';
+import { Card, SectionHeader, Badge, ProgressBar, ErrorState } from '@/components/ui';
+import { SessionHistoryRow } from '@/components/SessionHistoryRow';
+import { getStageLabel, formatHours, formatStudyTime, summarizeMastery } from '@/lib/scoring';
 
 const ACHIEVEMENT_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
   footprints: Footprints,
@@ -70,51 +65,39 @@ type ProfileTab = 'overview' | 'transcript' | 'achievements' | 'friends';
 export default function ProfileScreen() {
   const router = useRouter();
   const data = useStudentData();
-  const [profile, setProfile] = useState<StudentProfile | null>(null);
-  const [mastery, setMastery] = useState<MasteryRecord[]>([]);
-  const [sessions, setSessions] = useState<StudySession[]>([]);
-  const [achievements, setAchievements] = useState<{ all: Achievement[]; earned: string[] }>({ all: [], earned: [] });
-  const [friends, setFriends] = useState<Friend[]>([]);
-  const [challenges, setChallenges] = useState<Challenge[]>([]);
+  const { user, signOut } = useAuth();
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [activeTab, setActiveTab] = useState<ProfileTab>('overview');
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-
-  const loadData = useCallback(async () => {
-    const [p, m, s, a, f, c] = await Promise.all([
+  const query = useAsyncData(async () => {
+    const [profile, masteryEvents, sessions, achievements, friends, challenges] = await Promise.all([
       data.getProfile(),
-      data.getMasteryRecords(),
-      data.getSessions(20),
+      data.getMasteryEvents(),
+      data.getSessionHistory(20),
       data.getAchievements(),
       data.getFriends(),
       data.getChallenges(),
     ]);
-    setProfile(p);
-    setMastery(m);
-    setSessions(s);
-    setAchievements(a);
-    setFriends(f);
-    setChallenges(c);
-    setLoading(false);
-  }, [data]);
+    return { profile, masteryEvents, sessions, achievements, friends, challenges };
+  });
 
-  useEffect(() => {
-    loadData();
-  }, [loadData]);
-
-  const onRefresh = useCallback(async () => {
-    setRefreshing(true);
-    await loadData();
-    setRefreshing(false);
-  }, [loadData]);
-
-  if (loading) {
+  if (query.loading) {
     return (
       <View style={styles.loadingContainer}>
         <Text style={styles.loadingText}>Loading profile...</Text>
       </View>
     );
   }
+
+  if (!query.data) {
+    return (
+      <View style={styles.loadingContainer}>
+        <ErrorState message={query.error?.message ?? 'Could not load your profile'} onRetry={query.reload} />
+      </View>
+    );
+  }
+
+  const { profile, masteryEvents, sessions, achievements, friends, challenges } = query.data;
+  const mastery = summarizeMastery(masteryEvents);
 
   const earnedAchievements = achievements.all.filter((a) => achievements.earned.includes(a.id));
   const lockedAchievements = achievements.all.filter((a) => !achievements.earned.includes(a.id));
@@ -126,26 +109,27 @@ export default function ProfileScreen() {
       style={styles.container}
       contentContainerStyle={styles.content}
       showsVerticalScrollIndicator={false}
-      refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
+      refreshControl={<RefreshControl refreshing={query.refreshing} onRefresh={query.refresh} />}
     >
+      {query.error ? <ErrorState compact message={query.error.message} onRetry={query.reload} /> : null}
       <View style={styles.profileHeader}>
         <View style={styles.avatarContainer}>
           <Text style={styles.avatarText}>
-            {profile?.name?.charAt(0).toUpperCase() || 'S'}
+            {profile.name?.charAt(0).toUpperCase() || 'S'}
           </Text>
         </View>
         <View style={styles.profileInfo}>
-          <Text style={styles.profileName}>{profile?.name}</Text>
+          <Text style={styles.profileName}>{profile.name}</Text>
           <Text style={styles.profileCountry}>
-            {countryCodeToEmoji(profile?.countryCode || '')} {profile?.country}
+            {countryCodeToEmoji(profile.countryCode || '')} {profile.country}
           </Text>
           <View style={styles.stageRow}>
-            <Badge label={getStageLabel(profile?.educationalStage || '')} size="md" backgroundColor={Colors.primary[50]} color={Colors.primary[700]} />
+            <Badge label={getStageLabel(profile.educationalStage || '')} size="md" backgroundColor={Colors.primary[50]} color={Colors.primary[700]} />
           </View>
         </View>
       </View>
 
-      {!profile?.isPro && (
+      {!profile.isPro && (
         <TouchableOpacity
           style={styles.proBanner}
           onPress={() => router.push('/pro')}
@@ -186,7 +170,7 @@ export default function ProfileScreen() {
           <Card padding={Spacing.lg} style={styles.scoreCard}>
             <View style={styles.scoreRow}>
               <ScoreRing
-                score={profile?.scholarScore || 0}
+                score={profile.scholarScore || 0}
                 size={110}
                 label="Scholar"
                 color={Colors.primary[500]}
@@ -194,18 +178,18 @@ export default function ProfileScreen() {
               <View style={styles.scoreDetails}>
                 <View style={styles.scoreStatRow}>
                   <TrendingUp size={16} color={Colors.success[500]} strokeWidth={2} />
-                  <Text style={styles.scoreStatValue}>{profile?.focusScore}</Text>
+                  <Text style={styles.scoreStatValue}>{profile.focusScore.toFixed(1)}/30</Text>
                   <Text style={styles.scoreStatLabel}>Focus</Text>
                 </View>
                 <View style={styles.scoreStatRow}>
                   <Brain size={16} color={Colors.accent[500]} strokeWidth={2} />
-                  <Text style={styles.scoreStatValue}>{profile?.masteryScore}</Text>
+                  <Text style={styles.scoreStatValue}>{profile.masteryScore.toFixed(1)}/70</Text>
                   <Text style={styles.scoreStatLabel}>Mastery</Text>
                 </View>
                 <View style={styles.scoreStatRow}>
                   <Globe size={16} color={Colors.primary[600]} strokeWidth={2} />
-                  <Text style={styles.scoreStatValue}>#{profile?.globalRank.toLocaleString()}</Text>
-                  <Text style={styles.scoreStatLabel}>Global</Text>
+                  <Text style={styles.scoreStatValue}>—</Text>
+                  <Text style={styles.scoreStatLabel}>Global (soon)</Text>
                 </View>
               </View>
             </View>
@@ -214,22 +198,22 @@ export default function ProfileScreen() {
           <View style={styles.statsGrid}>
             <View style={styles.statBox}>
               <Flame size={18} color={Colors.warning[500]} strokeWidth={2} />
-              <Text style={styles.statBoxValue}>{profile?.streak}</Text>
+              <Text style={styles.statBoxValue}>{profile.streak}</Text>
               <Text style={styles.statBoxLabel}>Day Streak</Text>
             </View>
             <View style={styles.statBox}>
               <BookOpen size={18} color={Colors.primary[500]} strokeWidth={2} />
-              <Text style={styles.statBoxValue}>{profile?.totalSessions}</Text>
+              <Text style={styles.statBoxValue}>{profile.totalSessions}</Text>
               <Text style={styles.statBoxLabel}>Sessions</Text>
             </View>
             <View style={styles.statBox}>
               <Clock size={18} color={Colors.neutral[500]} strokeWidth={2} />
-              <Text style={styles.statBoxValue}>{profile?.totalStudyHours}h</Text>
+              <Text style={styles.statBoxValue}>{formatStudyTime(profile.totalStudySeconds)}</Text>
               <Text style={styles.statBoxLabel}>Study Time</Text>
             </View>
             <View style={styles.statBox}>
               <Brain size={18} color={Colors.accent[500]} strokeWidth={2} />
-              <Text style={styles.statBoxValue}>{profile?.avgMastery}%</Text>
+              <Text style={styles.statBoxValue}>{Math.round(profile.avgMastery)}%</Text>
               <Text style={styles.statBoxLabel}>Avg Mastery</Text>
             </View>
           </View>
@@ -237,19 +221,29 @@ export default function ProfileScreen() {
           <View style={styles.sectionSpacing}>
             <SectionHeader title="Subject Mastery" />
             <Card padding={Spacing.md}>
+              {mastery.length === 0 ? (
+                <Text style={styles.emptyText}>Complete a session to start building subject mastery.</Text>
+              ) : null}
               {mastery.map((m) => (
-                <View key={m.id} style={styles.masteryRow}>
-                  <Text style={styles.masterySubject}>{m.subject_name}</Text>
-                  <View style={styles.masteryBarContainer}>
-                    <ProgressBar
-                      value={m.mastery_pct}
-                      max={100}
-                      color={getMasteryColor(m.mastery_pct)}
-                      height={6}
-                      showValue
-                    />
+                <View key={m.subjectId}>
+                  <View style={styles.masteryRow}>
+                    <Text style={styles.masterySubject}>{m.subjectName}</Text>
+                    <View style={styles.masteryBarContainer}>
+                      <ProgressBar
+                        value={m.masteryPct}
+                        max={100}
+                        color={getMasteryColor(m.masteryPct)}
+                        height={6}
+                      />
+                    </View>
+                    <Text style={styles.masteryPct}>{Math.round(m.masteryPct)}%</Text>
                   </View>
-                  <Text style={styles.masteryPct}>{Math.round(m.mastery_pct)}%</Text>
+                  {m.topics.map((t) => (
+                    <Text key={t.topicName} style={styles.topicMasteryText}>
+                      {t.topicName}: {Math.round(t.masteryPct)}% · {t.assessments}{' '}
+                      {t.assessments === 1 ? 'assessment' : 'assessments'}
+                    </Text>
+                  ))}
                 </View>
               ))}
             </Card>
@@ -258,25 +252,11 @@ export default function ProfileScreen() {
           <View style={styles.sectionSpacing}>
             <SectionHeader title="Recent Sessions" />
             <Card padding={Spacing.sm}>
+              {sessions.length === 0 ? (
+                <Text style={styles.emptyText}>No study sessions recorded yet.</Text>
+              ) : null}
               {sessions.slice(0, 5).map((s) => (
-                <View key={s.id} style={styles.sessionRow}>
-                  <View style={styles.sessionLeft}>
-                    <View style={styles.sessionDot} />
-                    <View>
-                      <Text style={styles.sessionSubject}>{s.subject_name}</Text>
-                      <Text style={styles.sessionDate}>
-                        {new Date(s.started_at).toLocaleDateString('en-US', {
-                          month: 'short',
-                          day: 'numeric',
-                        })}
-                      </Text>
-                    </View>
-                  </View>
-                  <View style={styles.sessionRight}>
-                    <Text style={styles.sessionScore}>{s.session_score.toFixed(1)}</Text>
-                    <Text style={styles.sessionScoreLabel}>score</Text>
-                  </View>
-                </View>
+                <SessionHistoryRow key={s.id} session={s} />
               ))}
             </Card>
           </View>
@@ -289,25 +269,26 @@ export default function ProfileScreen() {
             <View style={styles.transcriptSeal}>
               <Shield size={20} color={Colors.primary[600]} strokeWidth={2} />
             </View>
-            <Text style={styles.transcriptTitle}>SCHOLAR Transcript</Text>
-            <Text style={styles.transcriptSubtitle}>Verified by SCHOLAR</Text>
+            <Text style={styles.transcriptTitle}>SCHOLAR Academic Record</Text>
+            <Text style={styles.transcriptSubtitle}>Recorded in SCHOLAR · not independently verified</Text>
           </View>
 
           <View style={styles.transcriptNote}>
             <FileText size={14} color={Colors.neutral[500]} strokeWidth={2} />
             <Text style={styles.transcriptNoteText}>
-              This is a SCHOLAR-generated performance record, not an official school transcript.
+              This record is generated from your SCHOLAR study sessions and assessments. It is not an
+              official school transcript and has not been independently verified.
             </Text>
           </View>
 
           <Card padding={Spacing.lg} style={styles.transcriptCard}>
             <View style={styles.transcriptStudentInfo}>
-              <Text style={styles.transcriptStudentName}>{profile?.name}</Text>
+              <Text style={styles.transcriptStudentName}>{profile.name}</Text>
               <Text style={styles.transcriptStudentCountry}>
-                {countryCodeToEmoji(profile?.countryCode || '')} {profile?.country}
+                {countryCodeToEmoji(profile.countryCode || '')} {profile.country}
               </Text>
               <Text style={styles.transcriptStudentStage}>
-                {getStageLabel(profile?.educationalStage || '')}
+                {getStageLabel(profile.educationalStage || '')}
               </Text>
             </View>
 
@@ -316,37 +297,35 @@ export default function ProfileScreen() {
             <View style={styles.transcriptSection}>
               <Text style={styles.transcriptSectionTitle}>Scholar Score</Text>
               <Text style={styles.transcriptSectionValue}>
-                {profile?.scholarScore.toFixed(1)}
+                {profile.scholarScore.toFixed(1)}
               </Text>
             </View>
 
             <View style={styles.transcriptRow}>
               <Text style={styles.transcriptLabel}>Focus Score</Text>
-              <Text style={styles.transcriptValue}>{profile?.focusScore}</Text>
+              <Text style={styles.transcriptValue}>{profile.focusScore.toFixed(1)} / 30</Text>
             </View>
             <View style={styles.transcriptRow}>
               <Text style={styles.transcriptLabel}>Mastery Score</Text>
-              <Text style={styles.transcriptValue}>{profile?.masteryScore}</Text>
+              <Text style={styles.transcriptValue}>{profile.masteryScore.toFixed(1)} / 70</Text>
             </View>
             <View style={styles.transcriptRow}>
-              <Text style={styles.transcriptLabel}>Global Rank</Text>
-              <Text style={styles.transcriptValue}>#{profile?.globalRank.toLocaleString()}</Text>
+              <Text style={styles.transcriptLabel}>Completed Sessions</Text>
+              <Text style={styles.transcriptValue}>{profile.totalSessions}</Text>
             </View>
             <View style={styles.transcriptRow}>
-              <Text style={styles.transcriptLabel}>Verified Sessions</Text>
-              <Text style={styles.transcriptValue}>{profile?.totalSessions}</Text>
-            </View>
-            <View style={styles.transcriptRow}>
-              <Text style={styles.transcriptLabel}>Verified Study Time</Text>
-              <Text style={styles.transcriptValue}>{profile?.totalStudyHours} hours</Text>
+              <Text style={styles.transcriptLabel}>Recorded Study Time</Text>
+              <Text style={styles.transcriptValue}>
+                {formatHours(profile.totalStudySeconds)} ({formatStudyTime(profile.totalStudySeconds)})
+              </Text>
             </View>
             <View style={styles.transcriptRow}>
               <Text style={styles.transcriptLabel}>Average Mastery</Text>
-              <Text style={styles.transcriptValue}>{profile?.avgMastery}%</Text>
+              <Text style={styles.transcriptValue}>{Math.round(profile.avgMastery)}%</Text>
             </View>
             <View style={styles.transcriptRow}>
               <Text style={styles.transcriptLabel}>Current Streak</Text>
-              <Text style={styles.transcriptValue}>{profile?.streak} days</Text>
+              <Text style={styles.transcriptValue}>{profile.streak} days</Text>
             </View>
 
             <View style={styles.transcriptDivider} />
@@ -354,48 +333,30 @@ export default function ProfileScreen() {
             <Text style={styles.transcriptSectionTitle}>Subject Performance</Text>
             <View style={styles.transcriptSubjects}>
               {mastery.map((m) => (
-                <View key={m.id} style={styles.transcriptSubjectRow}>
-                  <Text style={styles.transcriptSubjectName}>{m.subject_name}</Text>
+                <View key={m.subjectId} style={styles.transcriptSubjectRow}>
+                  <Text style={styles.transcriptSubjectName}>{m.subjectName}</Text>
                   <View style={styles.transcriptSubjectBar}>
                     <ProgressBar
-                      value={m.mastery_pct}
+                      value={m.masteryPct}
                       max={100}
-                      color={getMasteryColor(m.mastery_pct)}
+                      color={getMasteryColor(m.masteryPct)}
                       height={5}
                     />
                   </View>
-                  <Text style={styles.transcriptSubjectPct}>{Math.round(m.mastery_pct)}%</Text>
+                  <Text style={styles.transcriptSubjectPct}>{Math.round(m.masteryPct)}%</Text>
                 </View>
               ))}
             </View>
 
             <View style={styles.transcriptDivider} />
 
-            <Text style={styles.transcriptSectionTitle}>Recent Sessions</Text>
+            <Text style={styles.transcriptSectionTitle}>Session History</Text>
             <View style={styles.transcriptSessions}>
-              {sessions.slice(0, 8).map((s) => (
-                <View key={s.id} style={styles.transcriptSessionRow}>
-                  <View>
-                    <Text style={styles.transcriptSessionSubject}>
-                      {s.subject_name}{s.topic_name ? ` — ${s.topic_name}` : ''}
-                    </Text>
-                    <Text style={styles.transcriptSessionDate}>
-                      {new Date(s.started_at).toLocaleDateString('en-US', {
-                        year: 'numeric',
-                        month: 'short',
-                        day: 'numeric',
-                      })}
-                    </Text>
-                  </View>
-                  <View style={styles.transcriptSessionScore}>
-                    <Text style={styles.transcriptSessionScoreValue}>
-                      {s.session_score.toFixed(1)}
-                    </Text>
-                    <Text style={styles.transcriptSessionAccuracy}>
-                      {s.assessment_accuracy}%
-                    </Text>
-                  </View>
-                </View>
+              {sessions.length === 0 ? (
+                <Text style={styles.emptyText}>No study sessions recorded yet.</Text>
+              ) : null}
+              {sessions.map((s) => (
+                <SessionHistoryRow key={s.id} session={s} showYear />
               ))}
             </View>
           </Card>
@@ -419,7 +380,7 @@ export default function ProfileScreen() {
                     <Icon size={24} color={tier.color} strokeWidth={2} />
                   </View>
                   <Text style={styles.achievementName}>{a.name}</Text>
-                  <Text style={styles.achievementDesc}>{a.description}</Text>
+                  {a.description ? <Text style={styles.achievementDesc}>{a.description}</Text> : null}
                   <Badge label={a.tier.toUpperCase()} size="sm" backgroundColor={tier.bg} color={tier.color} />
                 </View>
               );
@@ -436,7 +397,7 @@ export default function ProfileScreen() {
                     <Icon size={24} color={Colors.neutral[400]} strokeWidth={2} />
                   </View>
                   <Text style={styles.achievementName}>{a.name}</Text>
-                  <Text style={styles.achievementDesc}>{a.description}</Text>
+                  {a.description ? <Text style={styles.achievementDesc}>{a.description}</Text> : null}
                 </View>
               );
             })}
@@ -449,6 +410,9 @@ export default function ProfileScreen() {
           <View style={styles.friendsSection}>
             <SectionHeader title="Friends" subtitle={`${friends.filter(f => f.status === 'accepted').length} connections`} />
             <Card padding={Spacing.sm}>
+              {friends.length === 0 ? (
+                <Text style={styles.emptyText}>No friends yet.</Text>
+              ) : null}
               {friends.map((f) => (
                 <View key={f.id} style={styles.friendRow}>
                   <View style={styles.friendAvatar}>
@@ -463,7 +427,7 @@ export default function ProfileScreen() {
                     </Text>
                   </View>
                   <View style={styles.friendRight}>
-                    <Text style={styles.friendScore}>{f.scholar_score.toFixed(1)}</Text>
+                    <Text style={styles.friendScore}>{Number(f.scholar_score).toFixed(1)}</Text>
                     {f.status === 'pending' && (
                       <Badge label="PENDING" size="sm" backgroundColor={Colors.warning[100]} color={Colors.warning[700]} />
                     )}
@@ -476,6 +440,9 @@ export default function ProfileScreen() {
           <View style={styles.friendsSection}>
             <SectionHeader title="Challenges" subtitle={`${activeChallenges.length} active`} />
             <Card padding={Spacing.sm}>
+              {challenges.length === 0 ? (
+                <Text style={styles.emptyText}>No challenges yet.</Text>
+              ) : null}
               {activeChallenges.map((c) => (
                 <View key={c.id} style={styles.challengeRow}>
                   <View style={styles.challengeInfo}>
@@ -484,12 +451,12 @@ export default function ProfileScreen() {
                     <View style={styles.challengeScores}>
                       <View style={styles.challengeScoreItem}>
                         <Text style={styles.challengeScoreLabel}>You</Text>
-                        <Text style={styles.challengeScoreValue}>{c.my_score.toFixed(1)}</Text>
+                        <Text style={styles.challengeScoreValue}>{Number(c.my_score).toFixed(1)}</Text>
                       </View>
                       <Text style={styles.challengeVs}>vs</Text>
                       <View style={styles.challengeScoreItem}>
                         <Text style={styles.challengeScoreLabel}>{c.friend_name.split(' ')[0]}</Text>
-                        <Text style={styles.challengeScoreValue}>{c.friend_score.toFixed(1)}</Text>
+                        <Text style={styles.challengeScoreValue}>{Number(c.friend_score).toFixed(1)}</Text>
                       </View>
                     </View>
                   </View>
@@ -516,8 +483,24 @@ export default function ProfileScreen() {
       <View style={styles.trustNote}>
         <Shield size={14} color={Colors.neutral[400]} strokeWidth={2} />
         <Text style={styles.trustNoteText}>
-          Scores are evidence-based. You control your profile and application data.
+          Scores come only from your recorded study sessions and assessments.
         </Text>
+      </View>
+
+      <View style={styles.accountCard}>
+        <Text style={styles.accountLabel}>Signed in as</Text>
+        <Text style={styles.accountEmail}>{user?.email ?? '—'}</Text>
+        {signOutError ? <Text style={styles.accountError}>{signOutError}</Text> : null}
+        <TouchableOpacity
+          style={styles.signOutButton}
+          onPress={() => {
+            setSignOutError(null);
+            signOut().catch((e) => setSignOutError(e instanceof Error ? e.message : String(e)));
+          }}
+          activeOpacity={0.85}
+        >
+          <Text style={styles.signOutText}>SIGN OUT</Text>
+        </TouchableOpacity>
       </View>
 
       <View style={styles.bottomSpacer} />
@@ -542,6 +525,20 @@ function getMasteryColor(pct: number): string {
 }
 
 const styles = StyleSheet.create({
+  emptyText: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 13,
+    color: Colors.neutral[500],
+    paddingVertical: Spacing.sm,
+    paddingHorizontal: Spacing.xs,
+  },
+  topicMasteryText: {
+    fontFamily: Typography.fontFamilyRegular,
+    fontSize: 11,
+    color: Colors.neutral[500],
+    marginLeft: Spacing.sm,
+    marginBottom: 6,
+  },
   container: {
     flex: 1,
     backgroundColor: Colors.neutral[50],
@@ -1098,5 +1095,44 @@ const styles = StyleSheet.create({
   },
   bottomSpacer: {
     height: Spacing.xxl,
+  },
+  accountCard: {
+    backgroundColor: Colors.neutral[0],
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: Colors.neutral[200],
+    padding: Spacing.md,
+    marginBottom: Spacing.md,
+  },
+  accountLabel: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.neutral[500],
+  },
+  accountEmail: {
+    fontFamily: Typography.fontFamilySemiBold,
+    fontSize: 14,
+    color: Colors.neutral[900],
+    marginTop: 2,
+  },
+  accountError: {
+    fontFamily: Typography.fontFamilyMedium,
+    fontSize: 12,
+    color: Colors.error[600],
+    marginTop: Spacing.sm,
+  },
+  signOutButton: {
+    marginTop: Spacing.md,
+    borderRadius: Radius.md,
+    borderWidth: 1.5,
+    borderColor: Colors.neutral[200],
+    paddingVertical: 10,
+    alignItems: 'center',
+  },
+  signOutText: {
+    fontFamily: Typography.fontFamilyBold,
+    fontSize: 13,
+    color: Colors.neutral[700],
+    letterSpacing: 0.5,
   },
 });
