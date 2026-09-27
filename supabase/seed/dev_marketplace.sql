@@ -11,6 +11,15 @@
   Run with the service role / SQL editor:  \i supabase/seed/dev_marketplace.sql
 */
 
+-- Safety guard: refuse to run unless explicitly enabled for this session:
+--   SET scholar.allow_demo_seed = 'on';
+DO $$
+BEGIN
+  IF current_setting('scholar.allow_demo_seed', true) IS DISTINCT FROM 'on' THEN
+    RAISE EXCEPTION 'DEMO seed refused: run "SET scholar.allow_demo_seed = ''on'';" first, and never in production';
+  END IF;
+END $$;
+
 WITH provider AS (
   INSERT INTO public.resource_providers (display_name, description, kind, status, is_demo, admin_note)
   VALUES ('SCHOLAR Demo Provider (DEMO)', 'Placeholder provider for development. Not a real organisation.',

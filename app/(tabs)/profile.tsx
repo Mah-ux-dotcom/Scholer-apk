@@ -38,7 +38,9 @@ import { Card, SectionHeader, Badge, ProgressBar, ErrorState } from '@/component
 import { SessionHistoryRow } from '@/components/SessionHistoryRow';
 import { SocialPanel } from '@/components/SocialPanel';
 import { ProStatusCard, InsightsEntry } from '@/components/ProStatusCard';
+import { AccountSettings } from '@/components/AccountSettings';
 import { getStageLabel, formatHours, formatStudyTime, summarizeMastery } from '@/lib/scoring';
+import { userMessage } from '@/lib/errors';
 
 const ACHIEVEMENT_ICONS: Record<string, React.ComponentType<{ size?: number; color?: string; strokeWidth?: number }>> = {
   footprints: Footprints,
@@ -491,13 +493,15 @@ export default function ProfileScreen() {
           style={styles.signOutButton}
           onPress={() => {
             setSignOutError(null);
-            signOut().catch((e) => setSignOutError(e instanceof Error ? e.message : String(e)));
+            signOut().catch((e) => setSignOutError(userMessage(e)));
           }}
           activeOpacity={0.85}
         >
           <Text style={styles.signOutText}>SIGN OUT</Text>
         </TouchableOpacity>
       </View>
+
+      <AccountSettings />
 
       <View style={styles.bottomSpacer} />
     </ScrollView>

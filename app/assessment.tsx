@@ -22,6 +22,7 @@ import { PROVE_IT_PASS_PCT } from '@/lib/scoring';
 import { resolveSubject, resolveTopic } from '@/lib/topics';
 import { useStudentData } from '@/lib/useStudentData';
 import { ErrorState } from '@/components/ui';
+import { userMessage } from '@/lib/errors';
 
 const QUESTION_DIFFICULTY = ['Easy', 'Medium', 'Hard', 'Expert'];
 
@@ -66,7 +67,7 @@ function AssessmentLoader({ draft }: { draft: SessionDraft }) {
         await data.startAssessment(draft.runId, draft.exit === 'completed' ? 'completion' : 'prove_it', topic),
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     }
   }, [data, draft]);
 
@@ -141,7 +142,7 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
       leavingRef.current = true;
       router.replace(`/results?sessionId=${encodeURIComponent(sessionId)}`);
     } catch (e) {
-      setStage({ kind: 'save_failed', message: e instanceof Error ? e.message : String(e) });
+      setStage({ kind: 'save_failed', message: userMessage(e) });
     }
   }, [data, draft, router]);
 
@@ -170,7 +171,7 @@ function AssessmentRunner({ draft, assessment }: { draft: SessionDraft; assessme
         })),
       );
     } catch (e) {
-      const message = e instanceof Error ? e.message : String(e);
+      const message = userMessage(e);
       // A retry after a lost response: the server already graded it, so record.
       if (/already been submitted/i.test(message)) {
         save();

@@ -18,6 +18,7 @@ import { useAsyncData } from '@/lib/useAsyncData';
 import { getStageLabel } from '@/lib/scoring';
 import { COUNTRIES } from '@/lib/countries';
 import { ErrorState } from '@/components/ui';
+import { userMessage } from '@/lib/errors';
 
 const STAGES = ['primary', 'junior', 'high_school', 'university', 'masters', 'doctoral'];
 
@@ -70,7 +71,7 @@ export default function EditProfileScreen() {
       });
       router.back();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     } finally {
       setSaving(false);
     }

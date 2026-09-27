@@ -25,6 +25,7 @@ import {
 } from '@/lib/studyTimer';
 import { useStudyTimer } from '@/lib/useStudyTimer';
 import { useStudentData } from '@/lib/useStudentData';
+import { userMessage } from '@/lib/errors';
 
 export default function SessionScreen() {
   const router = useRouter();
@@ -93,7 +94,7 @@ function StartingSession({ config }: { config: SessionConfig }) {
         config: { ...config, plannedStudyMin: started.plannedDurationMin, breakMin: started.breakMin },
       });
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(userMessage(e));
     }
   }, [config, data]);
 

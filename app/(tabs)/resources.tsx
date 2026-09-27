@@ -27,6 +27,7 @@ import {
 import { getCart, listProviders, searchMarketplace, type CatalogQuery } from '@/lib/marketplaceApi';
 import { Badge, ErrorState } from '@/components/ui';
 import type { Subject } from '@/lib/types';
+import { userMessage } from '@/lib/errors';
 
 const STAGES = ['primary', 'junior', 'high_school', 'university', 'masters', 'doctoral'];
 const PAGE = 20;
@@ -81,7 +82,7 @@ export default function ResourcesScreen() {
         if (cart) setCartCount(cart.items.length);
         loadedVersion.current = getDataVersion();
       } catch (e) {
-        if (id === request.current) setError(e instanceof Error ? e.message : String(e));
+        if (id === request.current) setError(userMessage(e));
       } finally {
         if (id === request.current) {
           setLoading(false);

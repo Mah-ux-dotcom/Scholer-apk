@@ -4,6 +4,7 @@ import { Colors, Typography, Radius, Spacing } from '@/lib/theme';
 import { Card, SectionHeader, Badge, ProgressBar } from '@/components/ui';
 import { useStudentData } from '@/lib/useStudentData';
 import type { ChallengeMetric, ChallengeRow, FriendRow } from '@/lib/types';
+import { userMessage } from '@/lib/errors';
 
 const METRICS: { id: ChallengeMetric; label: string; unit: string; targets: number[] }[] = [
   { id: 'sessions', label: 'Sessions', unit: 'sessions', targets: [3, 5, 10] },
@@ -48,7 +49,7 @@ export function SocialPanel({ friendCode, friends, challenges, onChanged }: Soci
       setMessage({ text: success, error: false });
       onChanged();
     } catch (e) {
-      setMessage({ text: e instanceof Error ? e.message : String(e), error: true });
+      setMessage({ text: userMessage(e), error: true });
     } finally {
       setBusy(false);
     }

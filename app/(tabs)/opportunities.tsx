@@ -134,7 +134,7 @@ export default function OpportunitiesScreen() {
           <View style={styles.funnelLine} />
           <View style={styles.funnelStepRow}>
             <View style={[styles.funnelStepDot, { backgroundColor: Colors.accent[400] }]} />
-            <Text style={styles.funnelStepText}>Top 5,000 Qualifiers</Text>
+            <Text style={styles.funnelStepText}>Season Qualifiers (Top-N set by each season)</Text>
           </View>
           <View style={styles.funnelLine} />
           <View style={styles.funnelStepRow}>
