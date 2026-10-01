@@ -13,7 +13,8 @@
     "test:unit": "npm run test:build && node --test \"tests/unit/*.test.mjs\"",
     "test:db": "npm run test:build && node scripts/generate-question-bank-sql.mjs --check && node --test \"tests/db/*.test.mjs\"",
     "test:e2e": "node tests/e2e/run.mjs",
-    "generate:questions": "node scripts/generate-question-bank-sql.mjs"
+    "generate:questions": "node scripts/generate-question-bank-sql.mjs",
+    "db:bundle": "node scripts/bundle-migrations.mjs"
   },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",

@@ -36,6 +36,15 @@ Apply the migrations in `supabase/migrations` in filename order. Phase 2
 (`*_phase2_auth_security.sql`, `*_phase2_question_bank_seed.sql`) adds
 Supabase Auth–based profiles, Row Level Security and server-side scoring.
 
+**If Compete, Resources, Opportunities or Profile say "SCHOLAR's database is
+not fully set up"**, the connected Supabase project is missing migrations
+(Phase 3+ functions such as `get_leaderboard` / `search_marketplace` don't
+exist there). Apply them all, in order — every migration is safe to re-run:
+
+- Supabase CLI: `supabase link --project-ref <ref>` then `supabase db push`, or
+- SQL Editor: `npm run db:bundle`, then paste
+  `supabase/.generated/scholar_all_migrations.sql` into Supabase → SQL Editor → Run.
+
 Assessment content lives in `content/question-bank.json`. After editing it,
 run `npm run generate:questions` to regenerate the seed migration.
 

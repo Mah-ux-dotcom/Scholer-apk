@@ -37,3 +37,6 @@ yarn-error.*
 # test output
 .test-build/
 tests/e2e/artifacts/
+
+# generated SQL bundle (npm run db:bundle)
+supabase/.generated/
