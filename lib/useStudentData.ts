@@ -46,6 +46,8 @@ export class DataError extends Error {
     // Server-raised messages are shown; database internals never are.
     super(cause?.message ? actionMessage(action, cause) : action);
     this.name = 'DataError';
+    // Developers see the real Supabase error in the Metro / browser console.
+    if (cause && (globalThis as { __DEV__?: boolean }).__DEV__) console.warn(`[SCHOLAR] ${action}:`, cause);
   }
 }
 
