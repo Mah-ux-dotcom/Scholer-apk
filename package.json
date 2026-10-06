@@ -14,7 +14,8 @@
     "test:db": "npm run test:build && node scripts/generate-question-bank-sql.mjs --check && node --test \"tests/db/*.test.mjs\"",
     "test:e2e": "node tests/e2e/run.mjs",
     "generate:questions": "node scripts/generate-question-bank-sql.mjs",
-    "db:bundle": "node scripts/bundle-migrations.mjs"
+    "db:bundle": "node scripts/bundle-migrations.mjs",
+    "test:alexa": "cd scholar-alexa && npm ci --no-audit --no-fund && npm test && cd .. && node --test \"tests/integration/*.test.mjs\""
   },
   "dependencies": {
     "@expo-google-fonts/inter": "^0.4.2",

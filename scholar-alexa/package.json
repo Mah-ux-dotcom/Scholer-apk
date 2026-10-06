@@ -1,0 +1,28 @@
+{
+  "name": "scholar-alexa",
+  "version": "0.1.0",
+  "description": "Scholar for Alexa+: an MCP server (spec 2025-11-25, Streamable HTTP) that brings a student's Scholar study data and voice practice to Alexa+, plus a simulated Alexa+ web experience powered by Amazon Bedrock.",
+  "license": "MIT",
+  "type": "module",
+  "private": false,
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start:mcp": "node dist/mcp/main.js",
+    "start:sim": "node dist/sim/main.js",
+    "test": "npm run build && node --test \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "@aws-sdk/client-bedrock-runtime": "^3.1146.0",
+    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@supabase/supabase-js": "^2.117.2",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.5",
+    "typescript": "~5.9.2"
+  }
+}

@@ -1,0 +1,212 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Scholar for Alexa+ (simulated)</title>
+<style>
+  :root {
+    --bg: #0b1220; --panel: #121b2e; --line: #23304a; --text: #e6edf7; --muted: #94a3b8;
+    --ring: #22d3ee; --ring2: #3b82f6; --ok: #34d399; --warn: #fbbf24; --err: #f87171;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(1200px 600px at 50% -10%, #13233f, var(--bg)); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; justify-content: center; }
+  main { width: 100%; max-width: 560px; padding: 24px 16px 40px; display: flex; flex-direction: column; gap: 16px; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .2px; }
+  .tag { font-size: 11px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 2px 8px; white-space: nowrap; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 16px; padding: 16px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  input { width: 100%; background: #0d1626; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font: inherit; }
+  button { font: inherit; cursor: pointer; border: 0; border-radius: 10px; padding: 10px 14px; background: var(--ring2); color: white; font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  .err { color: var(--err); font-size: 13px; min-height: 18px; margin-top: 6px; }
+  .stage { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 8px 0; }
+  .ring { width: 132px; height: 132px; border-radius: 50%; border: 0; padding: 0; background: #08101d;
+          box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--line); transition: box-shadow .25s; display: grid; place-items: center; }
+  .ring span { font-size: 13px; color: var(--muted); font-weight: 600; letter-spacing: .5px; }
+  .ring.listening { box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--ring), 0 0 40px var(--ring); animation: pulse 1.2s infinite; }
+  .ring.thinking { box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--ring2), 0 0 30px var(--ring2); animation: spin 1.4s linear infinite; }
+  .ring.speaking { box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--ring), 0 0 26px var(--ring); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--ring), 0 0 64px var(--ring); } }
+  @keyframes spin { 50% { box-shadow: 0 0 0 6px #0f1b31, inset 0 0 0 8px var(--ring), 0 0 40px var(--ring2); } }
+  .hint { font-size: 12px; color: var(--muted); text-align: center; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; }
+  .chip { background: #0d1626; border: 1px solid var(--line); color: var(--text); font-weight: 500; font-size: 13px; padding: 6px 10px; border-radius: 999px; }
+  .row { display: flex; gap: 8px; }
+  .row input { flex: 1; }
+  .log { display: flex; flex-direction: column; gap: 10px; }
+  .msg { padding: 10px 12px; border-radius: 12px; max-width: 92%; white-space: pre-wrap; }
+  .you { align-self: flex-end; background: #1d3a6b; }
+  .alexa { align-self: flex-start; background: #0d1626; border: 1px solid var(--line); }
+  .tools { font-size: 11px; color: var(--ok); margin-top: 4px; }
+  footer { font-size: 11px; color: var(--muted); text-align: center; line-height: 1.6; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Scholar <span style="color:var(--muted);font-weight:500">for Alexa+</span></h1>
+    <span class="tag">Simulated Alexa+ experience</span>
+  </header>
+
+  <section id="signin" class="card">
+    <div style="font-weight:600">Sign in with your Scholar account</div>
+    <div class="hint" style="text-align:left">Alexa+ uses your own Scholar data only. Your password goes to Scholar's sign-in, never to the assistant.</div>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" />
+    <label for="password">Password</label>
+    <input id="password" type="password" autocomplete="current-password" />
+    <div class="err" id="loginErr"></div>
+    <button id="loginBtn">Sign in</button>
+  </section>
+
+  <section id="assistant" class="hidden">
+    <div class="card stage">
+      <button class="ring" id="ring" aria-label="Tap and speak"><span id="ringLabel">TAP TO TALK</span></button>
+      <div class="hint" id="status">Signed in. Tap the ring and speak, or type below.</div>
+      <div class="chips">
+        <button class="chip" data-say="What's my Scholar Score?">What's my Scholar Score?</button>
+        <button class="chip" data-say="How am I ranked?">How am I ranked?</button>
+        <button class="chip" data-say="What should I study next?">What should I study next?</button>
+        <button class="chip" data-say="Quiz me on physics.">Quiz me on physics</button>
+      </div>
+      <div class="row" style="width:100%">
+        <input id="text" placeholder="Type to Alexa…" aria-label="Message" maxlength="500" />
+        <button id="send">Send</button>
+      </div>
+    </div>
+    <div class="log" id="log" aria-live="polite"></div>
+    <div style="text-align:center"><button class="chip" id="signout">Sign out</button></div>
+  </section>
+
+  <footer>
+    A simulation of how Scholar works with Alexa+ through the Scholar MCP server (MCP 2025-11-25).<br />
+    Not an Amazon product. Practice questions never change your Scholar Score.
+  </footer>
+</main>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const state = { token: sessionStorage.getItem('scholarToken'), history: [], busy: false };
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognizer = null;
+
+  function show(signedIn) {
+    $('signin').classList.toggle('hidden', signedIn);
+    $('assistant').classList.toggle('hidden', !signedIn);
+    if (!Recognition) $('status').textContent = 'Voice input is not supported in this browser — type below (replies are still spoken).';
+  }
+  function ring(mode, label) {
+    $('ring').className = 'ring' + (mode ? ' ' + mode : '');
+    $('ringLabel').textContent = label;
+  }
+  function add(role, text, tools) {
+    const div = document.createElement('div');
+    div.className = 'msg ' + (role === 'you' ? 'you' : 'alexa');
+    div.textContent = text;
+    if (tools && tools.length) {
+      const t = document.createElement('div');
+      t.className = 'tools';
+      t.textContent = '✓ Used Scholar: ' + [...new Set(tools)].join(', ');
+      div.appendChild(t);
+    }
+    $('log').prepend(div);
+  }
+  function speak(text) {
+    if (!('speechSynthesis' in window)) return ring('', 'TAP TO TALK');
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.rate = 1.02;
+    u.onstart = () => ring('speaking', 'SPEAKING');
+    u.onend = u.onerror = () => ring('', 'TAP TO TALK');
+    speechSynthesis.speak(u);
+  }
+
+  async function login() {
+    $('loginErr').textContent = '';
+    $('loginBtn').disabled = true;
+    try {
+      const r = await fetch('/api/login', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ email: $('email').value, password: $('password').value }),
+      });
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || 'Sign-in failed');
+      state.token = body.accessToken;
+      sessionStorage.setItem('scholarToken', state.token);
+      $('password').value = '';
+      show(true);
+      add('alexa', `Hi ${body.name}! Ask me about your Scholar progress, or say "quiz me".`);
+    } catch (e) {
+      $('loginErr').textContent = e.message;
+    } finally {
+      $('loginBtn').disabled = false;
+    }
+  }
+
+  async function send(text) {
+    text = (text || '').trim();
+    if (!text || state.busy) return;
+    state.busy = true;
+    add('you', text);
+    ring('thinking', 'THINKING');
+    try {
+      const r = await fetch('/api/chat', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer ' + state.token },
+        body: JSON.stringify({ message: text, history: state.history, timezone: tz }),
+      });
+      const body = await r.json();
+      if (r.status === 401) { signout(body.error); return; }
+      if (!r.ok) throw new Error(body.error || 'Something went wrong');
+      state.history = body.history;
+      add('alexa', body.reply, body.toolsUsed);
+      speak(body.reply);
+    } catch (e) {
+      add('alexa', e.message);
+      ring('', 'TAP TO TALK');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  function listen() {
+    if (state.busy) return;
+    if (!Recognition) return $('text').focus();
+    if (recognizer) { recognizer.stop(); return; }
+    speechSynthesis && speechSynthesis.cancel();
+    recognizer = new Recognition();
+    recognizer.lang = 'en-US';
+    recognizer.interimResults = false;
+    recognizer.maxAlternatives = 1;
+    recognizer.onstart = () => ring('listening', 'LISTENING');
+    recognizer.onresult = (e) => send(e.results[0][0].transcript);
+    recognizer.onerror = (e) => { $('status').textContent = 'Microphone: ' + e.error + '. You can type instead.'; };
+    recognizer.onend = () => { recognizer = null; if (!state.busy) ring('', 'TAP TO TALK'); };
+    recognizer.start();
+  }
+
+  function signout(message) {
+    state.token = null; state.history = [];
+    sessionStorage.removeItem('scholarToken');
+    $('log').innerHTML = '';
+    show(false);
+    if (message) $('loginErr').textContent = message;
+  }
+
+  $('loginBtn').onclick = login;
+  $('password').onkeydown = (e) => { if (e.key === 'Enter') login(); };
+  $('ring').onclick = listen;
+  $('send').onclick = () => { send($('text').value); $('text').value = ''; };
+  $('text').onkeydown = (e) => { if (e.key === 'Enter') { send($('text').value); $('text').value = ''; } };
+  document.querySelectorAll('[data-say]').forEach((b) => (b.onclick = () => send(b.dataset.say)));
+  $('signout').onclick = () => signout();
+  show(!!state.token);
+})();
+</script>
+</body>
+</html>
